@@ -1,0 +1,8 @@
+{
+  "name": "BuildHire",
+  "description": "Bilingual construction industry recruitment, ATS resume studio, and technical assessment platform for field trades, engineering, and site-office operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

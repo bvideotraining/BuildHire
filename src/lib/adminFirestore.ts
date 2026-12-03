@@ -1,0 +1,999 @@
+import { sendPasswordResetEmail } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type Timestamp,
+} from 'firebase/firestore';
+import {
+  SEED_CMS_BLOCKS,
+  SEED_PENDING_EMPLOYERS,
+  SEED_PLATFORM_METRICS,
+  type CmsSectionType,
+  type CmsStatus,
+  type SeedCmsBlock,
+  type SeedPlatformMetric,
+} from '../db/seedAdminData';
+import { SEED_JOBS } from '../db/seedData';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  recordUserActivity,
+  type EmployerCompanyDoc,
+  type PrimaryRole,
+  type UserPublicDoc,
+  type VerificationStatus,
+} from './firebase';
+import {
+  computeAdminSyncPlan,
+  shouldGrantAdminRecord,
+  type PendingRoleChange,
+} from './roleSync';
+import type { JobDoc, JobStatus } from './jobsFirestore';
+
+export type UserAccountStatus = 'ACTIVE' | 'SUSPENDED';
+
+export interface AdminUserRecord extends UserPublicDoc {
+  accountStatus?: UserAccountStatus;
+  email?: string;
+}
+
+export type AuditActionType =
+  | 'USER_ROLE_UPDATED'
+  | 'USER_STATUS_CHANGED'
+  | 'EMPLOYER_VERIFIED'
+  | 'EMPLOYER_REJECTED'
+  | 'JOB_MODERATED'
+  | 'JOB_DELETED'
+  | 'CMS_UPDATED'
+  | 'QUESTION_PUBLISHED'
+  | 'CERTIFICATE_REVOKED'
+  | 'METRICS_SEEDED'
+  | 'SETTINGS_UPDATED'
+  | 'RBAC_UPDATED';
+
+export type AuditSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
+
+export interface AuditLogDoc {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: PrimaryRole;
+  action: AuditActionType;
+  targetCollection: string;
+  targetId: string;
+  summary: string;
+  severity: AuditSeverity;
+  createdAt?: Timestamp;
+}
+
+export interface CmsBlockDoc extends SeedCmsBlock {
+  updatedByUid: string;
+  source: 'firestore' | 'catalog';
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PlatformMetricDoc extends SeedPlatformMetric {
+  source: 'firestore' | 'catalog';
+  updatedAt?: Timestamp;
+}
+
+export interface AdminDashboardSnapshot {
+  users: AdminUserRecord[];
+  employers: EmployerCompanyDoc[];
+  jobs: JobDoc[];
+  applicationsCount: number;
+  certificatesCount: number;
+  auditLogs: AuditLogDoc[];
+  cmsBlocks: CmsBlockDoc[];
+  metrics: PlatformMetricDoc[];
+}
+
+function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128) || `adm-${Date.now().toString(36)}`;
+}
+
+export async function recordAuditLog(params: {
+  actorUid: string;
+  actorName: string;
+  actorRole: PrimaryRole;
+  action: AuditActionType;
+  targetCollection: string;
+  targetId: string;
+  summary: string;
+  severity?: AuditSeverity;
+}): Promise<AuditLogDoc> {
+  const logId = sanitizeId(
+    `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const payload: Omit<AuditLogDoc, 'createdAt'> = {
+    id: logId,
+    actorUid: params.actorUid,
+    actorName: (params.actorName.trim() || 'Platform Admin').slice(0, 120),
+    actorRole: params.actorRole,
+    action: params.action,
+    targetCollection: params.targetCollection.slice(0, 60),
+    targetId: params.targetId.slice(0, 128),
+    summary: params.summary.trim().slice(0, 400),
+    severity: params.severity ?? 'INFO',
+  };
+
+  try {
+    await setDoc(doc(db, 'auditLogs', logId), {
+      ...payload,
+      createdAt: serverTimestamp(),
+    });
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `auditLogs/${logId}`);
+  }
+}
+
+export async function fetchAdminDashboardData(): Promise<AdminDashboardSnapshot> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    throw new Error('Verified administrator sign-in is required to load admin dashboard data.');
+  }
+
+  try {
+    const tokenResult = await currentUser.getIdTokenResult();
+    if (tokenResult.claims.email_verified !== true) {
+      await currentUser.getIdToken(true);
+    }
+  } catch {
+    // Proceed only if user is still signed in below
+  }
+
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    throw new Error('Administrator session ended before loading dashboard data.');
+  }
+
+  try {
+    const [
+      usersSnap,
+      employersSnap,
+      jobsSnap,
+      appsSnap,
+      certsSnap,
+      logsSnap,
+      cmsSnap,
+      metricsSnap,
+    ] = await Promise.all([
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'employerCompanies')),
+      getDocs(collection(db, 'jobs')),
+      getDocs(collection(db, 'applications')),
+      getDocs(collection(db, 'assessmentCertificates')),
+      getDocs(collection(db, 'auditLogs')),
+      getDocs(collection(db, 'cmsContent')),
+      getDocs(collection(db, 'platformMetrics')),
+    ]);
+
+    const rawUsers = usersSnap.docs.map((d) => ({
+      ...(d.data() as AdminUserRecord),
+      uid: d.id,
+    }));
+
+    const users: AdminUserRecord[] = await Promise.all(
+      rawUsers.map(async (u) => {
+        try {
+          const privSnap = await getDoc(doc(db, 'users', u.uid, 'private', 'account'));
+          if (privSnap.exists()) {
+            const privData = privSnap.data() as { email?: string };
+            if (privData.email) {
+              return { ...u, email: privData.email };
+            }
+          }
+        } catch {
+          // Non-blocking if private doc is not yet created
+        }
+        return u;
+      })
+    );
+
+    const employers = employersSnap.docs.map((d) => ({
+      ...(d.data() as EmployerCompanyDoc),
+      id: d.id,
+    }));
+
+    const seedById = new Map(SEED_JOBS.map((j) => [j.id, j]));
+    const liveJobs: JobDoc[] = jobsSnap.docs.map((d) => {
+      const data = d.data() as Omit<JobDoc, 'source'>;
+      const seedMatch = seedById.get(d.id);
+      if (seedMatch && (data.country !== 'EG' || data.salaryCurrency === 'USD')) {
+        return {
+          ...seedMatch,
+          ownerUid: data.ownerUid || 'seed-catalog',
+          status: data.status ?? seedMatch.status,
+          isUrgent: data.isUrgent ?? seedMatch.isUrgent,
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+          source: 'firestore',
+        };
+      }
+      return {
+        ...data,
+        id: d.id,
+        country: data.country || 'EG',
+        salaryCurrency:
+          !data.salaryCurrency || data.salaryCurrency === 'USD' ? 'L.E.' : data.salaryCurrency,
+        source: 'firestore',
+      };
+    });
+    const liveJobIds = new Set(liveJobs.map((j) => j.id));
+    const catalogJobs: JobDoc[] = SEED_JOBS.filter((j) => !liveJobIds.has(j.id)).map((j) => ({
+      ...j,
+      ownerUid: 'seed-catalog',
+      source: 'catalog',
+    }));
+
+    const auditLogs = logsSnap.docs
+      .map((d) => ({ ...(d.data() as AuditLogDoc), id: d.id }))
+      .sort((a, b) => {
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+
+    const liveCms: CmsBlockDoc[] = cmsSnap.docs.map((d) => ({
+      ...(d.data() as Omit<CmsBlockDoc, 'source'>),
+      id: d.id,
+      source: 'firestore',
+    }));
+    const liveCmsIds = new Set(liveCms.map((b) => b.id));
+    const catalogCms: CmsBlockDoc[] = SEED_CMS_BLOCKS.filter((b) => !liveCmsIds.has(b.id)).map(
+      (b) => ({
+        ...b,
+        updatedByUid: 'seed-catalog',
+        source: 'catalog',
+      })
+    );
+    const cmsBlocks = [...liveCms, ...catalogCms].sort(
+      (a, b) => a.displayOrder - b.displayOrder
+    );
+
+    const liveMetrics: PlatformMetricDoc[] = metricsSnap.docs.map((d) => ({
+      ...(d.data() as Omit<PlatformMetricDoc, 'source'>),
+      id: d.id,
+      source: 'firestore',
+    }));
+    const liveMetricIds = new Set(liveMetrics.map((m) => m.id));
+    const catalogMetrics: PlatformMetricDoc[] = SEED_PLATFORM_METRICS.filter(
+      (m) => !liveMetricIds.has(m.id)
+    ).map((m) => ({
+      ...m,
+      source: 'catalog',
+    }));
+    const metrics = [...liveMetrics, ...catalogMetrics].sort(
+      (a, b) => a.sortOrder - b.sortOrder
+    );
+
+    return {
+      users,
+      employers,
+      jobs: [...liveJobs, ...catalogJobs],
+      applicationsCount: appsSnap.size,
+      certificatesCount: certsSnap.size,
+      auditLogs,
+      cmsBlocks,
+      metrics,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'admin-dashboard');
+  }
+}
+
+export interface RoleSyncExecutionResult {
+  adminRecordAction: 'GRANTED' | 'REVOKED';
+  syncedAtIso: string;
+}
+
+async function ensureVerifiedAdminUid(fallbackUid: string): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    throw new Error('Verified administrator sign-in is required to sync Firebase roles.');
+  }
+  try {
+    const tokenResult = await currentUser.getIdTokenResult();
+    if (tokenResult.claims.email_verified !== true) {
+      await currentUser.getIdToken(true);
+    }
+  } catch {
+    // Proceed with currentUser if already verified
+  }
+  return currentUser.uid || fallbackUid;
+}
+
+const VALID_FIRESTORE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export async function updateUserModeration(params: {
+  targetUid: string;
+  targetName: string;
+  primaryRole: PrimaryRole;
+  accountStatus: UserAccountStatus;
+  actorUid: string;
+  actorName: string;
+  action: 'USER_ROLE_UPDATED' | 'USER_STATUS_CHANGED';
+}): Promise<RoleSyncExecutionResult> {
+  const path = `users/${params.targetUid}`;
+  const grantAdmin = shouldGrantAdminRecord(params.primaryRole, params.accountStatus);
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', params.targetUid), {
+      primaryRole: params.primaryRole,
+      accountStatus: params.accountStatus,
+      updatedAt: serverTimestamp(),
+    });
+    if (grantAdmin) {
+      batch.set(doc(db, 'admins', params.targetUid), {
+        uid: params.targetUid,
+        grantedByUid: verifiedActorUid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.delete(doc(db, 'admins', params.targetUid));
+    }
+    await batch.commit();
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: params.action,
+      targetCollection: 'users',
+      targetId: params.targetUid,
+      summary: `Synced ${params.targetName} to Firebase -> role=${params.primaryRole}, status=${params.accountStatus}, adminAccess=${grantAdmin ? 'GRANTED' : 'REVOKED'}`,
+      severity: params.accountStatus === 'SUSPENDED' ? 'WARNING' : 'INFO',
+    });
+    void recordUserActivity({
+      userUid: params.targetUid,
+      category: 'ACCOUNT_SECURITY',
+      title:
+        params.action === 'USER_STATUS_CHANGED'
+          ? `Account status changed to ${params.accountStatus}`
+          : `Account role updated to ${params.primaryRole}`,
+      detail: `Synced with Firebase by ${params.actorName}`,
+    });
+    return {
+      adminRecordAction: grantAdmin ? 'GRANTED' : 'REVOKED',
+      syncedAtIso: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncBatchUserRolesToFirebase(params: {
+  changes: PendingRoleChange[];
+  actorUid: string;
+  actorName: string;
+}): Promise<{ syncedCount: number; grantedAdmins: number; revokedAdmins: number }> {
+  let grantedAdmins = 0;
+  let revokedAdmins = 0;
+
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    const safeChanges = params.changes.filter(
+      (c) => c.uid && c.uid !== verifiedActorUid && VALID_FIRESTORE_DOC_ID_RE.test(c.uid)
+    );
+    if (safeChanges.length === 0) {
+      return { syncedCount: 0, grantedAdmins: 0, revokedAdmins: 0 };
+    }
+
+    for (let i = 0; i < safeChanges.length; i += 200) {
+      const chunk = safeChanges.slice(i, i + 200);
+      const batch = writeBatch(db);
+      for (const change of chunk) {
+        batch.update(doc(db, 'users', change.uid), {
+          primaryRole: change.nextRole,
+          accountStatus: change.nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        if (shouldGrantAdminRecord(change.nextRole, change.nextStatus)) {
+          grantedAdmins += 1;
+          batch.set(doc(db, 'admins', change.uid), {
+            uid: change.uid,
+            grantedByUid: verifiedActorUid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          revokedAdmins += 1;
+          batch.delete(doc(db, 'admins', change.uid));
+        }
+      }
+      await batch.commit();
+    }
+
+    const summaryPreview = safeChanges
+      .slice(0, 5)
+      .map((c) => `${c.displayName || c.uid}:${c.nextRole}`)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'USER_ROLE_UPDATED',
+      targetCollection: 'users',
+      targetId: safeChanges.length === 1 ? safeChanges[0].uid : 'batch-role-sync',
+      summary: `Synced ${safeChanges.length} role change(s) to Firebase: ${summaryPreview}`.slice(0, 400),
+      severity: 'INFO',
+    });
+
+    for (const change of safeChanges) {
+      void recordUserActivity({
+        userUid: change.uid,
+        category: 'ACCOUNT_SECURITY',
+        title: `Account role updated to ${change.nextRole}`,
+        detail: `Synced with Firebase by ${params.actorName}`,
+      });
+    }
+
+    return {
+      syncedCount: safeChanges.length,
+      grantedAdmins,
+      revokedAdmins,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'users/batch-role-sync');
+  }
+}
+
+export async function reconcileAllUserRolesWithFirebase(params: {
+  actorUid: string;
+  actorName: string;
+}): Promise<{ granted: number; revoked: number; totalUsers: number; inSyncCount: number }> {
+  let stepPath = 'admins/reconcile';
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+
+    stepPath = 'users';
+    const usersSnap = await getDocs(collection(db, 'users'));
+
+    stepPath = 'admins';
+    const adminsSnap = await getDocs(collection(db, 'admins'));
+
+    const users = usersSnap.docs.map((d) => {
+      const data = d.data() as AdminUserRecord;
+      return {
+        uid: d.id,
+        displayName: data.displayName,
+        primaryRole: data.primaryRole,
+        accountStatus: (data.accountStatus ?? 'ACTIVE') as UserAccountStatus,
+      };
+    });
+    const existingAdminUids = adminsSnap.docs.map((d) => d.id);
+    const plan = computeAdminSyncPlan(users, existingAdminUids);
+
+    const ops: Array<{ type: 'grant' | 'revoke'; uid: string }> = [
+      ...plan.toGrant
+        .filter((uid) => VALID_FIRESTORE_DOC_ID_RE.test(uid))
+        .map((uid) => ({ type: 'grant' as const, uid })),
+      ...plan.toRevoke
+        .filter((uid) => VALID_FIRESTORE_DOC_ID_RE.test(uid))
+        .map((uid) => ({ type: 'revoke' as const, uid })),
+    ];
+
+    stepPath = 'admins/batch-write';
+    for (let i = 0; i < ops.length; i += 400) {
+      const chunk = ops.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        if (op.type === 'grant') {
+          batch.set(doc(db, 'admins', op.uid), {
+            uid: op.uid,
+            grantedByUid: verifiedActorUid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(doc(db, 'admins', op.uid));
+        }
+      }
+      await batch.commit();
+    }
+
+    if (plan.toGrant.length > 0 || plan.toRevoke.length > 0) {
+      stepPath = 'auditLogs/reconcile';
+      await recordAuditLog({
+        actorUid: verifiedActorUid,
+        actorName: params.actorName,
+        actorRole: 'ADMIN',
+        action: 'USER_ROLE_UPDATED',
+        targetCollection: 'admins',
+        targetId: 'role-reconcile',
+        summary: `Reconciled Firebase admin role records (${plan.toGrant.length} granted, ${plan.toRevoke.length} revoked across ${users.length} users)`,
+        severity: 'INFO',
+      });
+    }
+
+    return {
+      granted: plan.toGrant.length,
+      revoked: plan.toRevoke.length,
+      totalUsers: users.length,
+      inSyncCount: plan.inSyncCount,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, stepPath);
+  }
+}
+
+export async function sendAdminUserPasswordReset(params: {
+  targetUser: AdminUserRecord;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const email = params.targetUser.email?.trim();
+  if (!email) {
+    throw new Error('No email address is stored for this user account.');
+  }
+  await sendPasswordResetEmail(auth, email);
+  await recordUserActivity({
+    userUid: params.targetUser.uid,
+    category: 'PASSWORD_RESET',
+    title: 'Password reset email dispatched by admin',
+    detail: `Reset link sent to ${email} by ${params.actorName}`,
+  });
+  await recordAuditLog({
+    actorUid: params.actorUid,
+    actorName: params.actorName,
+    actorRole: 'ADMIN',
+    action: 'USER_STATUS_CHANGED',
+    targetCollection: 'users',
+    targetId: params.targetUser.uid,
+    summary: `Dispatched password reset email for ${params.targetUser.displayName} (${email})`,
+    severity: 'INFO',
+  });
+}
+
+export async function bulkSuspendUsers(params: {
+  targets: Array<{ uid: string; displayName: string }>;
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  const safeTargets = params.targets.filter((t) => t.uid && t.uid !== params.actorUid);
+  if (safeTargets.length === 0) return 0;
+
+  try {
+    for (let i = 0; i < safeTargets.length; i += 200) {
+      const chunk = safeTargets.slice(i, i + 200);
+      const batch = writeBatch(db);
+      for (const target of chunk) {
+        batch.update(doc(db, 'users', target.uid), {
+          accountStatus: 'SUSPENDED',
+          updatedAt: serverTimestamp(),
+        });
+        batch.delete(doc(db, 'admins', target.uid));
+      }
+      await batch.commit();
+    }
+
+    const previewNames = safeTargets
+      .slice(0, 5)
+      .map((t) => t.displayName || t.uid)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'USER_STATUS_CHANGED',
+      targetCollection: 'users',
+      targetId: safeTargets.length === 1 ? safeTargets[0].uid : 'bulk-users',
+      summary: `Bulk suspended ${safeTargets.length} user account(s): ${previewNames}`.slice(0, 400),
+      severity: 'WARNING',
+    });
+
+    return safeTargets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'users/bulk-suspend');
+  }
+}
+
+export async function toggleUserVerified(params: {
+  targetUid: string;
+  targetName: string;
+  nextVerified: boolean;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const path = `users/${params.targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', params.targetUid), {
+      verified: params.nextVerified,
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'USER_STATUS_CHANGED',
+      targetCollection: 'users',
+      targetId: params.targetUid,
+      summary: `Updated ${params.targetName} -> verified=${params.nextVerified}`,
+      severity: 'INFO',
+    });
+    void recordUserActivity({
+      userUid: params.targetUid,
+      category: 'ACCOUNT_SECURITY',
+      title: params.nextVerified
+        ? 'Account marked Verified by admin'
+        : 'Account Verified status removed by admin',
+      detail: `Updated by ${params.actorName}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkToggleUsersVerified(params: {
+  targets: Array<{ uid: string; displayName: string; verified?: boolean }>;
+  actorUid: string;
+  actorName: string;
+}): Promise<{ total: number; verifiedCount: number; unverifiedCount: number }> {
+  const safeTargets = params.targets.filter((t) => t.uid && t.uid !== params.actorUid);
+  if (safeTargets.length === 0) {
+    return { total: 0, verifiedCount: 0, unverifiedCount: 0 };
+  }
+
+  let verifiedCount = 0;
+  let unverifiedCount = 0;
+
+  try {
+    for (let i = 0; i < safeTargets.length; i += 400) {
+      const chunk = safeTargets.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const target of chunk) {
+        const nextVerified = !Boolean(target.verified);
+        if (nextVerified) verifiedCount += 1;
+        else unverifiedCount += 1;
+        batch.update(doc(db, 'users', target.uid), {
+          verified: nextVerified,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
+    const previewNames = safeTargets
+      .slice(0, 5)
+      .map((t) => t.displayName || t.uid)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'USER_STATUS_CHANGED',
+      targetCollection: 'users',
+      targetId: safeTargets.length === 1 ? safeTargets[0].uid : 'bulk-users',
+      summary:
+        `Bulk toggled Verified status for ${safeTargets.length} user(s) (${verifiedCount} verified, ${unverifiedCount} unverified): ${previewNames}`.slice(
+          0,
+          400
+        ),
+      severity: 'INFO',
+    });
+
+    for (const target of safeTargets) {
+      const nextVerified = !Boolean(target.verified);
+      void recordUserActivity({
+        userUid: target.uid,
+        category: 'ACCOUNT_SECURITY',
+        title: nextVerified
+          ? 'Account marked Verified by admin'
+          : 'Account Verified status removed by admin',
+        detail: `Updated by ${params.actorName}`,
+      });
+    }
+
+    return { total: safeTargets.length, verifiedCount, unverifiedCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'users/bulk-toggle-verified');
+  }
+}
+
+export async function bulkDeleteUsers(params: {
+  targets: Array<{ uid: string; displayName: string }>;
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  const safeTargets = params.targets.filter((t) => t.uid && t.uid !== params.actorUid);
+  if (safeTargets.length === 0) return 0;
+
+  try {
+    // 4 deletes per user, chunked safely under Firestore's 500-op batch ceiling
+    for (let i = 0; i < safeTargets.length; i += 120) {
+      const chunk = safeTargets.slice(i, i + 120);
+      const batch = writeBatch(db);
+      for (const target of chunk) {
+        batch.delete(doc(db, 'users', target.uid, 'private', 'account'));
+        batch.delete(doc(db, 'seekerProfiles', target.uid));
+        batch.delete(doc(db, 'admins', target.uid));
+        batch.delete(doc(db, 'users', target.uid));
+      }
+      await batch.commit();
+    }
+
+    const previewNames = safeTargets
+      .slice(0, 5)
+      .map((t) => t.displayName || t.uid)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'USER_STATUS_CHANGED',
+      targetCollection: 'users',
+      targetId: safeTargets.length === 1 ? safeTargets[0].uid : 'bulk-users',
+      summary: `Bulk deleted ${safeTargets.length} user account(s): ${previewNames}`.slice(0, 400),
+      severity: 'CRITICAL',
+    });
+
+    return safeTargets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'users/bulk-delete');
+  }
+}
+
+export async function verifyEmployerCompany(params: {
+  companyId: string;
+  companyName: string;
+  verificationStatus: VerificationStatus;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const path = `employerCompanies/${params.companyId}`;
+  try {
+    await updateDoc(doc(db, 'employerCompanies', params.companyId), {
+      verificationStatus: params.verificationStatus,
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action:
+        params.verificationStatus === 'VERIFIED' ? 'EMPLOYER_VERIFIED' : 'EMPLOYER_REJECTED',
+      targetCollection: 'employerCompanies',
+      targetId: params.companyId,
+      summary: `Employer "${params.companyName}" marked ${params.verificationStatus}`,
+      severity: params.verificationStatus === 'REJECTED' ? 'WARNING' : 'INFO',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function moderateJobPosting(params: {
+  job: JobDoc;
+  nextStatus: JobStatus;
+  nextUrgent: boolean;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const path = `jobs/${params.job.id}`;
+  try {
+    const ref = doc(db, 'jobs', params.job.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: params.job.id,
+        slug: params.job.slug,
+        ownerUid: params.actorUid,
+        companyName: params.job.companyName,
+        categorySlug: params.job.categorySlug,
+        title: params.job.title,
+        siteLocation: params.job.siteLocation,
+        country: params.job.country,
+        employmentType: params.job.employmentType,
+        experienceLevel: params.job.experienceLevel,
+        salaryMin: params.job.salaryMin,
+        salaryMax: params.job.salaryMax,
+        salaryCurrency: params.job.salaryCurrency,
+        accommodationProvided: params.job.accommodationProvided,
+        transportProvided: params.job.transportProvided,
+        isUrgent: params.nextUrgent,
+        status: params.nextStatus,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        status: params.nextStatus,
+        isUrgent: params.nextUrgent,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'JOB_MODERATED',
+      targetCollection: 'jobs',
+      targetId: params.job.id,
+      summary: `Moderated "${params.job.title}" (${params.job.companyName}) -> status=${params.nextStatus}, urgent=${params.nextUrgent}`,
+      severity: params.nextStatus === 'ARCHIVED' ? 'WARNING' : 'INFO',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteJobPostingAdmin(params: {
+  jobId: string;
+  jobTitle: string;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const path = `jobs/${params.jobId}`;
+  try {
+    await deleteDoc(doc(db, 'jobs', params.jobId));
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'JOB_DELETED',
+      targetCollection: 'jobs',
+      targetId: params.jobId,
+      summary: `Deleted job posting "${params.jobTitle}" (${params.jobId})`,
+      severity: 'CRITICAL',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCmsBlock(params: {
+  id?: string;
+  slug: string;
+  section: CmsSectionType;
+  titleEn: string;
+  titleAr: string;
+  bodyEn: string;
+  bodyAr: string;
+  ctaLabelEn: string;
+  ctaLabelAr: string;
+  status: CmsStatus;
+  displayOrder: number;
+  actorUid: string;
+  actorName: string;
+}): Promise<CmsBlockDoc> {
+  const blockId = sanitizeId(
+    params.id || `cms_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+  );
+  const path = `cmsContent/${blockId}`;
+
+  const clean = {
+    id: blockId,
+    slug: (params.slug.trim() || blockId).slice(0, 120),
+    section: params.section,
+    titleEn: params.titleEn.trim().slice(0, 160),
+    titleAr: (params.titleAr.trim() || params.titleEn.trim()).slice(0, 160),
+    bodyEn: params.bodyEn.trim().slice(0, 1200),
+    bodyAr: (params.bodyAr.trim() || params.bodyEn.trim()).slice(0, 1200),
+    ctaLabelEn: params.ctaLabelEn.trim().slice(0, 60),
+    ctaLabelAr: params.ctaLabelAr.trim().slice(0, 60),
+    status: params.status,
+    displayOrder: Math.max(0, Math.min(100, Math.round(params.displayOrder))),
+    updatedByUid: params.actorUid,
+  };
+
+  try {
+    const ref = doc(db, 'cmsContent', blockId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...clean,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...clean,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'CMS_UPDATED',
+      targetCollection: 'cmsContent',
+      targetId: blockId,
+      summary: `CMS block "${clean.titleEn}" (${clean.section}) saved as ${clean.status}`,
+      severity: 'INFO',
+    });
+
+    return {
+      ...clean,
+      source: 'firestore',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCmsBlock(params: {
+  blockId: string;
+  title: string;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const path = `cmsContent/${params.blockId}`;
+  try {
+    await deleteDoc(doc(db, 'cmsContent', params.blockId));
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'CMS_UPDATED',
+      targetCollection: 'cmsContent',
+      targetId: params.blockId,
+      summary: `Deleted CMS block "${params.title}" (${params.blockId})`,
+      severity: 'WARNING',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function seedAdminOperationsData(params: {
+  actorUid: string;
+  actorName: string;
+}): Promise<{ metrics: number; cmsBlocks: number; employers: number }> {
+  const batch = writeBatch(db);
+
+  for (const m of SEED_PLATFORM_METRICS) {
+    batch.set(doc(db, 'platformMetrics', m.id), {
+      ...m,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  for (const b of SEED_CMS_BLOCKS) {
+    batch.set(doc(db, 'cmsContent', b.id), {
+      ...b,
+      updatedByUid: params.actorUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  for (const emp of SEED_PENDING_EMPLOYERS) {
+    batch.set(doc(db, 'employerCompanies', emp.id), {
+      ...emp,
+      ownerUid: params.actorUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'METRICS_SEEDED',
+      targetCollection: 'platformMetrics',
+      targetId: 'batch-admin-seed',
+      summary: `Seeded ${SEED_PLATFORM_METRICS.length} monthly metrics, ${SEED_CMS_BLOCKS.length} CMS blocks, and ${SEED_PENDING_EMPLOYERS.length} employer companies`,
+      severity: 'INFO',
+    });
+    return {
+      metrics: SEED_PLATFORM_METRICS.length,
+      cmsBlocks: SEED_CMS_BLOCKS.length,
+      employers: SEED_PENDING_EMPLOYERS.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'batch-admin-seed');
+  }
+}

@@ -1,0 +1,1228 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public-safe user role and specialization summary without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "primaryRole": { "type": "string", "enum": ["JOB_SEEKER", "EMPLOYER", "BLOGGER", "ADMIN"] },
+        "specialization": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "locale": { "type": "string", "enum": ["en", "ar"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "primaryRole", "specialization", "locale", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII record for authenticated user owner or admin only.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "phone2": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "SeekerProfile": {
+      "title": "SeekerProfile",
+      "description": "Job seeker onboarding and detailed resume profile with logistics preferences, certifications, skills breakdown, and privacy controls.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "headline": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "jobTitle": { "type": "string", "maxLength": 140 },
+        "profileImageUrl": { "type": "string", "maxLength": 150000 },
+        "specialization": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "yearsExperience": { "type": "number" },
+        "city": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "linkedinUrl": { "type": "string", "maxLength": 300 },
+        "availability": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "willingToRelocate": { "type": "boolean" },
+        "remoteSiteOk": { "type": "boolean" },
+        "shiftWorkOk": { "type": "boolean" },
+        "privacy": { "type": "string", "enum": ["PUBLIC", "EMPLOYERS_ONLY", "HIDDEN"] },
+        "completenessScore": { "type": "number" },
+        "certificationsText": { "type": "string", "maxLength": 500 },
+        "skillsText": { "type": "string", "maxLength": 600 },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "coreCompetenciesText": { "type": "string", "maxLength": 800 },
+        "experienceText": { "type": "string", "maxLength": 4000 },
+        "experienceEntries": { "type": "array" },
+        "educationText": { "type": "string", "maxLength": 1500 },
+        "languagesText": { "type": "string", "maxLength": 400 },
+        "computerSkillsText": { "type": "string", "maxLength": 600 },
+        "softSkillsText": { "type": "string", "maxLength": 600 },
+        "technicalSkillsText": { "type": "string", "maxLength": 600 },
+        "detailedResumeId": { "type": "string", "maxLength": 128 },
+        "resumeTemplateId": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "headline",
+        "specialization",
+        "yearsExperience",
+        "city",
+        "availability",
+        "willingToRelocate",
+        "remoteSiteOk",
+        "shiftWorkOk",
+        "privacy",
+        "completenessScore",
+        "certificationsText",
+        "skillsText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmployerCompany": {
+      "title": "EmployerCompany",
+      "description": "Employer organization onboarding profile and safety statement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "industrySector": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "companySize": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "headquarters": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "safetyRecordText": { "type": "string", "maxLength": 500 },
+        "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "name",
+        "industrySector",
+        "companySize",
+        "headquarters",
+        "safetyRecordText",
+        "verificationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobCategory": {
+      "title": "JobCategory",
+      "description": "Construction field, engineering, and site-office taxonomy category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameAr": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "specialization": { "type": "string", "minLength": 2, "maxLength": 60 }
+      },
+      "required": ["id", "slug", "nameEn", "nameAr", "specialization"]
+    },
+    "Skill": {
+      "title": "Skill",
+      "description": "Controlled technical, software, or site-office skill.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameAr": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "domain": { "type": "string", "minLength": 2, "maxLength": 60 }
+      },
+      "required": ["id", "slug", "nameEn", "nameAr", "domain"]
+    },
+    "Certification": {
+      "title": "Certification",
+      "description": "Construction, safety, or corporate credential definition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "nameAr": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "issuingBody": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "requiresExpiry": { "type": "boolean" }
+      },
+      "required": ["id", "slug", "code", "nameEn", "nameAr", "issuingBody", "requiresExpiry"]
+    },
+    "Job": {
+      "title": "Job",
+      "description": "Published or draft construction/site-office job posting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "categorySlug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "siteLocation": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "country": { "type": "string", "minLength": 2, "maxLength": 10 },
+        "employmentType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "experienceLevel": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "salaryMin": { "type": "number" },
+        "salaryMax": { "type": "number" },
+        "salaryCurrency": { "type": "string", "minLength": 3, "maxLength": 6 },
+        "accommodationProvided": { "type": "boolean" },
+        "transportProvided": { "type": "boolean" },
+        "isUrgent": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "PAUSED", "ARCHIVED"] },
+        "description": { "type": "string", "maxLength": 2000 },
+        "requirements": { "type": "string", "maxLength": 1500 },
+        "noticePeriod": { "type": "string", "maxLength": 80 },
+        "benefits": { "type": "string", "maxLength": 800 },
+        "companyUrl": { "type": "string", "maxLength": 300 },
+        "openings": { "type": "number" },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "screeningQuestion": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "slug",
+        "ownerUid",
+        "companyName",
+        "categorySlug",
+        "title",
+        "siteLocation",
+        "country",
+        "employmentType",
+        "experienceLevel",
+        "salaryMin",
+        "salaryMax",
+        "salaryCurrency",
+        "accommodationProvided",
+        "transportProvided",
+        "isUrgent",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobApplication": {
+      "title": "JobApplication",
+      "description": "Candidate job application with UTM source tracking and employer status pipeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "jobOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "applicantEmail": { "type": "string", "maxLength": 200 },
+        "applicantSpecialization": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "coverNote": { "type": "string", "maxLength": 1000 },
+        "expectedSalary": { "type": "number" },
+        "screeningAnswer": { "type": "string", "maxLength": 400 },
+        "utmSource": { "type": "string", "maxLength": 60 },
+        "status": {
+          "type": "string",
+          "enum": ["SUBMITTED", "UNDER_REVIEW", "SHORTLISTED", "INTERVIEW", "REJECTED", "HIRED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "jobId",
+        "jobTitle",
+        "jobOwnerUid",
+        "companyName",
+        "applicantUid",
+        "applicantName",
+        "applicantSpecialization",
+        "coverNote",
+        "expectedSalary",
+        "screeningAnswer",
+        "utmSource",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedSearch": {
+      "title": "SavedSearch",
+      "description": "Job seeker saved filter preset with optional alert preference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "keyword": { "type": "string", "maxLength": 120 },
+        "categorySlug": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 10 },
+        "employmentType": { "type": "string", "maxLength": 30 },
+        "experienceLevel": { "type": "string", "maxLength": 30 },
+        "accommodationOnly": { "type": "boolean" },
+        "city": { "type": "string", "maxLength": 120 },
+        "minSalary": { "type": "number" },
+        "emailAlerts": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "name",
+        "keyword",
+        "categorySlug",
+        "country",
+        "employmentType",
+        "experienceLevel",
+        "accommodationOnly",
+        "emailAlerts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedJob": {
+      "title": "SavedJob",
+      "description": "Job seeker bookmarked job snapshot with optional personal note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobSlug": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "categorySlug": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "siteLocation": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "employmentType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "experienceLevel": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "salaryMin": { "type": "number" },
+        "salaryMax": { "type": "number" },
+        "salaryCurrency": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "noticePeriod": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "jobId",
+        "jobSlug",
+        "jobTitle",
+        "companyName",
+        "categorySlug",
+        "siteLocation",
+        "employmentType",
+        "experienceLevel",
+        "salaryMin",
+        "salaryMax",
+        "salaryCurrency",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShareEvent": {
+      "title": "ShareEvent",
+      "description": "Social sharing and UTM attribution telemetry per job post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": {
+          "type": "string",
+          "enum": ["FACEBOOK", "INSTAGRAM", "X", "TELEGRAM", "SNAPCHAT", "LINKEDIN", "WHATSAPP", "COPY_LINK", "WEB_SHARE"]
+        },
+        "utmSource": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "utmMedium": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "utmCampaign": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "jobId",
+        "jobOwnerUid",
+        "actorUid",
+        "platform",
+        "utmSource",
+        "utmMedium",
+        "utmCampaign",
+        "createdAt"
+      ]
+    },
+    "ResumeVersion": {
+      "title": "ResumeVersion",
+      "description": "Uploaded or builder-created CV version with parsed structured fields and ATS score.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "versionName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "fileName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "fileSizeBytes": { "type": "number" },
+        "virusScanStatus": { "type": "string", "enum": ["CLEAN", "PENDING"] },
+        "isPrimary": { "type": "boolean" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jobTitle": { "type": "string", "maxLength": 140 },
+        "profileImageUrl": { "type": "string", "maxLength": 150000 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "phone2": { "type": "string", "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 100 },
+        "linkedinUrl": { "type": "string", "maxLength": 300 },
+        "headline": { "type": "string", "maxLength": 180 },
+        "specialization": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "yearsExperience": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "coreCompetenciesText": { "type": "string", "maxLength": 800 },
+        "skillsText": { "type": "string", "maxLength": 600 },
+        "languagesText": { "type": "string", "maxLength": 400 },
+        "computerSkillsText": { "type": "string", "maxLength": 600 },
+        "softSkillsText": { "type": "string", "maxLength": 600 },
+        "technicalSkillsText": { "type": "string", "maxLength": 600 },
+        "certificationsText": { "type": "string", "maxLength": 500 },
+        "experienceText": { "type": "string", "maxLength": 4000 },
+        "experienceEntries": { "type": "array" },
+        "educationText": { "type": "string", "maxLength": 1500 },
+        "atsScore": { "type": "number" },
+        "templateId": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "versionName",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "virusScanStatus",
+        "isPrimary",
+        "fullName",
+        "email",
+        "phone",
+        "city",
+        "headline",
+        "specialization",
+        "yearsExperience",
+        "summary",
+        "skillsText",
+        "certificationsText",
+        "experienceText",
+        "educationText",
+        "atsScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CvScreeningReport": {
+      "title": "CvScreeningReport",
+      "description": "Employer candidate-to-job match screening report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "matchScore": { "type": "number" },
+        "recommendation": { "type": "string", "enum": ["STRONG_FIT", "GOOD_FIT", "PARTIAL_FIT", "LOW_FIT"] },
+        "matchedSkillsText": { "type": "string", "maxLength": 400 },
+        "missingGapsText": { "type": "string", "maxLength": 400 },
+        "rationale": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "employerUid",
+        "jobId",
+        "jobTitle",
+        "candidateName",
+        "matchScore",
+        "recommendation",
+        "matchedSkillsText",
+        "missingGapsText",
+        "rationale",
+        "createdAt"
+      ]
+    },
+    "JobInvitation": {
+      "title": "JobInvitation",
+      "description": "Employer invitation to apply for an active job posting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "candidateUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "candidateSpecialization": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "message": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "employerUid",
+        "employerName",
+        "companyName",
+        "candidateUid",
+        "candidateName",
+        "candidateSpecialization",
+        "jobId",
+        "jobTitle",
+        "message",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MessageThread": {
+      "title": "MessageThread",
+      "description": "Direct messaging thread between an employer and a candidate.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "candidateUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "lastMessagePreview": { "type": "string", "maxLength": 240 },
+        "lastSenderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "employerUid",
+        "employerName",
+        "companyName",
+        "candidateUid",
+        "candidateName",
+        "jobId",
+        "jobTitle",
+        "lastMessagePreview",
+        "lastSenderUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ThreadMessage": {
+      "title": "ThreadMessage",
+      "description": "Individual immutable message inside a MessageThread subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["EMPLOYER", "JOB_SEEKER", "BLOGGER", "ADMIN"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "threadId",
+        "senderUid",
+        "senderName",
+        "senderRole",
+        "body",
+        "createdAt"
+      ]
+    },
+    "AssessmentQuestion": {
+      "title": "AssessmentQuestion",
+      "description": "Admin-managed multiple-choice question for CEFR English or technical/cognitive assessments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "track": {
+          "type": "string",
+          "enum": ["ENGLISH_CEFR", "COGNITIVE_APTITUDE", "MICROSOFT_EXCEL", "AUTOCAD", "REVIT", "PRIMAVERA_P6"]
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["A2", "B1", "B2", "C1", "STANDARD", "ADVANCED"]
+        },
+        "promptEn": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "promptAr": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "optionA": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "optionB": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "optionC": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "optionD": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "track",
+        "difficulty",
+        "promptEn",
+        "promptAr",
+        "optionA",
+        "optionB",
+        "optionC",
+        "optionD",
+        "correctIndex",
+        "explanation",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssessmentAttempt": {
+      "title": "AssessmentAttempt",
+      "description": "Immutable timed randomized assessment result record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "track": {
+          "type": "string",
+          "enum": ["ENGLISH_CEFR", "COGNITIVE_APTITUDE", "MICROSOFT_EXCEL", "AUTOCAD", "REVIT", "PRIMAVERA_P6"]
+        },
+        "trackTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "totalQuestions": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "scorePercent": { "type": "number" },
+        "cefrLevel": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1", "C2", "N/A"] },
+        "passed": { "type": "boolean" },
+        "durationSeconds": { "type": "number" },
+        "timeSpentSeconds": { "type": "number" },
+        "questionIdsText": { "type": "string", "maxLength": 1000 },
+        "certificateId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userUid",
+        "userName",
+        "track",
+        "trackTitle",
+        "totalQuestions",
+        "correctCount",
+        "scorePercent",
+        "cefrLevel",
+        "passed",
+        "durationSeconds",
+        "timeSpentSeconds",
+        "questionIdsText",
+        "certificateId",
+        "createdAt"
+      ]
+    },
+    "AssessmentCertificate": {
+      "title": "AssessmentCertificate",
+      "description": "Verifiable passing assessment certificate issued on scores >= 70%.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verificationCode": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "track": {
+          "type": "string",
+          "enum": ["ENGLISH_CEFR", "COGNITIVE_APTITUDE", "MICROSOFT_EXCEL", "AUTOCAD", "REVIT", "PRIMAVERA_P6"]
+        },
+        "trackTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "scorePercent": { "type": "number" },
+        "cefrLevel": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1", "C2", "N/A"] },
+        "issuedDateLabel": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["VALID", "REVOKED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "verificationCode",
+        "userUid",
+        "candidateName",
+        "track",
+        "trackTitle",
+        "scorePercent",
+        "cefrLevel",
+        "issuedDateLabel",
+        "status",
+        "createdAt"
+      ]
+    },
+    "TestTrack": {
+      "title": "TestTrack",
+      "description": "Assessment module metadata across 6 BuildHire tracks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "track": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleAr": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "durationMinutes": { "type": "number" },
+        "questionCount": { "type": "number" },
+        "sampleQuestion": { "type": "string", "minLength": 5, "maxLength": 400 }
+      },
+      "required": ["id", "slug", "track", "titleEn", "titleAr", "durationMinutes", "questionCount", "sampleQuestion"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable site-wide moderation and administrative activity log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "EMPLOYER", "JOB_SEEKER", "BLOGGER"] },
+        "action": {
+          "type": "string",
+          "enum": [
+            "USER_ROLE_UPDATED",
+            "USER_STATUS_CHANGED",
+            "EMPLOYER_VERIFIED",
+            "EMPLOYER_REJECTED",
+            "JOB_MODERATED",
+            "JOB_DELETED",
+            "CMS_UPDATED",
+            "QUESTION_PUBLISHED",
+            "CERTIFICATE_REVOKED",
+            "METRICS_SEEDED",
+            "SETTINGS_UPDATED",
+            "RBAC_UPDATED"
+          ]
+        },
+        "targetCollection": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "action",
+        "targetCollection",
+        "targetId",
+        "summary",
+        "severity",
+        "createdAt"
+      ]
+    },
+    "CmsBlock": {
+      "title": "CmsBlock",
+      "description": "Bilingual CMS content block for banners, safety advisories, announcements, and plans.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "section": { "type": "string", "enum": ["HERO_BANNER", "SITE_NOTICE", "SAFETY_ADVISORY", "PRICING_PLAN", "BLOG_ARTICLE"] },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleAr": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "bodyEn": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "bodyAr": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "ctaLabelEn": { "type": "string", "maxLength": 60 },
+        "ctaLabelAr": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
+        "displayOrder": { "type": "number" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "slug",
+        "section",
+        "titleEn",
+        "titleAr",
+        "bodyEn",
+        "bodyAr",
+        "ctaLabelEn",
+        "ctaLabelAr",
+        "status",
+        "displayOrder",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformMetric": {
+      "title": "PlatformMetric",
+      "description": "Monthly revenue and user growth telemetry for Admin analytics charts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "monthLabel": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "sortOrder": { "type": "number" },
+        "jobSeekersTotal": { "type": "number" },
+        "employersTotal": { "type": "number" },
+        "newRegistrations": { "type": "number" },
+        "subscriptionRevenueUsd": { "type": "number" },
+        "featuredJobsRevenueUsd": { "type": "number" },
+        "assessmentRevenueUsd": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "monthKey",
+        "monthLabel",
+        "sortOrder",
+        "jobSeekersTotal",
+        "employersTotal",
+        "newRegistrations",
+        "subscriptionRevenueUsd",
+        "featuredJobsRevenueUsd",
+        "assessmentRevenueUsd",
+        "updatedAt"
+      ]
+    },
+    "PlatformSetting": {
+      "title": "PlatformSetting",
+      "description": "Typed administrative integration and platform configuration document (firebase, google, social, ai, email).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["firebase", "google", "social", "ai", "email"] },
+        "autoSyncUserRoles": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "updatedByUid", "updatedAt"]
+    },
+    "RolePermissionPolicy": {
+      "title": "RolePermissionPolicy",
+      "description": "Permission matrix configuration per BuildHire role (ADMIN, EMPLOYER, JOB_SEEKER, BLOGGER).",
+      "type": "object",
+      "properties": {
+        "roleId": { "type": "string", "enum": ["ADMIN", "EMPLOYER", "JOB_SEEKER", "BLOGGER"] },
+        "labelEn": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "labelAr": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "descriptionEn": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "descriptionAr": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "canManageSettings": { "type": "boolean" },
+        "canModerateUsers": { "type": "boolean" },
+        "canVerifyEmployers": { "type": "boolean" },
+        "canPostJobs": { "type": "boolean" },
+        "canModerateAllJobs": { "type": "boolean" },
+        "canScreenCandidates": { "type": "boolean" },
+        "canApplyToJobs": { "type": "boolean" },
+        "canUploadAndParseResume": { "type": "boolean" },
+        "canPublishBlogPosts": { "type": "boolean" },
+        "canManageCmsBlocks": { "type": "boolean" },
+        "canManageAssessments": { "type": "boolean" },
+        "canViewAnalytics": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roleId",
+        "labelEn",
+        "labelAr",
+        "descriptionEn",
+        "descriptionAr",
+        "canManageSettings",
+        "canModerateUsers",
+        "canVerifyEmployers",
+        "canPostJobs",
+        "canModerateAllJobs",
+        "canScreenCandidates",
+        "canApplyToJobs",
+        "canUploadAndParseResume",
+        "canPublishBlogPosts",
+        "canManageCmsBlocks",
+        "canManageAssessments",
+        "canViewAnalytics",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "UserActivityLog": {
+      "title": "UserActivityLog",
+      "description": "Immutable per-user activity events for profile updates, job applications, resumes, assessments, and password resets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "PROFILE_UPDATE",
+            "JOB_APPLICATION",
+            "PASSWORD_RESET",
+            "RESUME_UPDATE",
+            "ASSESSMENT",
+            "JOB_POST",
+            "ACCOUNT_SECURITY"
+          ]
+        },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "detail": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "actorUid", "category", "title", "detail", "createdAt"]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Public site branding, logo, colors, navigation menus, blog layout, and dropdown list catalogs managed by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["branding", "menus", "blog", "dropdowns"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "updatedByUid", "updatedAt"]
+    },
+    "CmsPage": {
+      "title": "CmsPage",
+      "description": "WordPress-style custom page or blog post built from predefined templates and modular content blocks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["PAGE", "POST"] },
+        "template": { "type": "string", "enum": ["LANDING_PAGE", "ABOUT_COMPANY", "CAMPAIGN_VIDEO", "BLOG_POST", "BLANK"] },
+        "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "titleAr": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "excerptEn": { "type": "string", "maxLength": 500 },
+        "excerptAr": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 80 },
+        "featuredImageUrl": { "type": "string", "maxLength": 250000 },
+        "youtubeUrl": { "type": "string", "maxLength": 300 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "showInMenu": { "type": "boolean" },
+        "showSocialShare": { "type": "boolean" },
+        "showSidebar": { "type": "boolean" },
+        "blocks": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "slug", "kind", "template", "status", "titleEn", "titleAr",
+        "excerptEn", "excerptAr", "category", "featuredImageUrl", "youtubeUrl",
+        "authorName", "showInMenu", "showSocialShare", "showSidebar", "blocks",
+        "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "NewsletterSubscriber": {
+      "title": "NewsletterSubscriber",
+      "description": "Email newsletter subscriber collected from CMS pages or blog sidebar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "sourceSlug": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["SUBSCRIBED", "UNSUBSCRIBED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "name", "sourceSlug", "status", "createdAt"]
+    },
+    "CmsFormSubmission": {
+      "title": "CmsFormSubmission",
+      "description": "Contact and inquiry submissions captured from CMS page builder form blocks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pageTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "formTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "company": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pageId", "pageTitle", "formTitle", "name", "email", "phone", "company", "message", "createdAt"]
+    },
+    "EmailNotification": {
+      "title": "EmailNotification",
+      "description": "Immutable audit and delivery log for automated candidate emails triggered by job invitations or hiring pipeline stage changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "enum": ["JOB_INVITATION", "PIPELINE_STAGE_CHANGED"] },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "candidateUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "recipientEmail": { "type": "string", "maxLength": 200 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "stage": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 220 },
+        "previewText": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "deliveryStatus": { "type": "string", "enum": ["DELIVERED", "OUTBOX_SIMULATED", "SKIPPED_NO_EMAIL", "FAILED"] },
+        "provider": { "type": "string", "enum": ["RESEND", "SMTP", "WEBHOOK", "OUTBOX_SANDBOX"] },
+        "locale": { "type": "string", "enum": ["en", "ar"] },
+        "providerMessageId": { "type": "string", "maxLength": 180 },
+        "errorDetail": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "eventType",
+        "senderUid",
+        "senderName",
+        "companyName",
+        "candidateUid",
+        "candidateName",
+        "recipientEmail",
+        "jobId",
+        "jobTitle",
+        "stage",
+        "subject",
+        "previewText",
+        "deliveryStatus",
+        "provider",
+        "locale",
+        "providerMessageId",
+        "errorDetail",
+        "createdAt"
+      ]
+    },
+    "InterviewMonitor": {
+      "title": "InterviewMonitor",
+      "description": "Post-screening interview tracker populated automatically from web app applications and manually by employers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceType": { "type": "string", "enum": ["WEB_APP", "MANUAL"] },
+        "applicationId": { "type": "string", "maxLength": 128 },
+        "applicantUid": { "type": "string", "maxLength": 128 },
+        "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "area": { "type": "string", "maxLength": 120 },
+        "mobileNo": { "type": "string", "maxLength": 40 },
+        "currentStatus": { "type": "string", "enum": ["Call", "Online", "Office"] },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "SCREENING_PASSED",
+            "PHONE_CALL",
+            "TECHNICAL_INTERVIEW",
+            "FINAL_INTERVIEW",
+            "OFFER_NEGOTIATION",
+            "HIRED",
+            "ON_HOLD",
+            "REJECTED"
+          ]
+        },
+        "currentSalary": { "type": "number", "minimum": 0 },
+        "expectedSalary": { "type": "number", "minimum": 0 },
+        "interviewDate": { "type": "string", "maxLength": 20 },
+        "interviewTime": { "type": "string", "maxLength": 20 },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "PROCEED_NEXT_ROUND",
+            "TECHNICAL_APPROVED",
+            "OFFER_EXTENDED",
+            "HIRED",
+            "ON_HOLD",
+            "REJECTED"
+          ]
+        },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "employerUid",
+        "sourceType",
+        "applicationId",
+        "applicantUid",
+        "candidateName",
+        "jobId",
+        "jobTitle",
+        "area",
+        "mobileNo",
+        "currentStatus",
+        "stage",
+        "currentSalary",
+        "expectedSalary",
+        "interviewDate",
+        "interviewTime",
+        "decision",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicit administrator membership record synchronized when promoting or demoting platform admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Verified platform administrator marker documents."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public-safe user role and specialization summary."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII subcollection restricted to owner and admin."
+    },
+    "/seekerProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/SeekerProfile" },
+      "description": "Job seeker onboarding profiles with privacy controls."
+    },
+    "/employerCompanies/{companyId}": {
+      "schema": { "$ref": "#/entities/EmployerCompany" },
+      "description": "Employer organization onboarding profiles."
+    },
+    "/jobCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/JobCategory" },
+      "description": "Seeded construction and site-office job categories."
+    },
+    "/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/Skill" },
+      "description": "Seeded technical, software, and site-office skills."
+    },
+    "/certifications/{certId}": {
+      "schema": { "$ref": "#/entities/Certification" },
+      "description": "Seeded OSHA, NEBOSH, CSCS, PMP, Crane, CIPS, CMA, SHRM certifications."
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/Job" },
+      "description": "Published and company-owned job postings."
+    },
+    "/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/JobApplication" },
+      "description": "Candidate job applications with UTM source and hiring pipeline status."
+    },
+    "/savedSearches/{searchId}": {
+      "schema": { "$ref": "#/entities/SavedSearch" },
+      "description": "Job seeker saved filter presets and alert preferences."
+    },
+    "/savedJobs/{savedJobId}": {
+      "schema": { "$ref": "#/entities/SavedJob" },
+      "description": "Job seeker bookmarked job postings."
+    },
+    "/shareEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ShareEvent" },
+      "description": "Social sharing UTM attribution log per job post."
+    },
+    "/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeVersion" },
+      "description": "Owner-restricted resume versions, parsed CV profiles, and ATS scores."
+    },
+    "/screeningReports/{reportId}": {
+      "schema": { "$ref": "#/entities/CvScreeningReport" },
+      "description": "Employer-scoped AI CV match screening reports."
+    },
+    "/jobInvitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/JobInvitation" },
+      "description": "Employer-to-candidate invitations to apply for active job postings."
+    },
+    "/messageThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/MessageThread" },
+      "description": "Participant-scoped messaging threads between employers and candidates."
+    },
+    "/messageThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ThreadMessage" },
+      "description": "Immutable thread messages guarded by parent thread participant lookup."
+    },
+    "/assessmentQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/AssessmentQuestion" },
+      "description": "Admin-managed assessment question bank across CEFR English and technical tracks."
+    },
+    "/assessmentAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/AssessmentAttempt" },
+      "description": "Immutable timed randomized assessment attempt logs."
+    },
+    "/assessmentCertificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/AssessmentCertificate" },
+      "description": "Publicly verifiable passing assessment certificates."
+    },
+    "/testBank/{testId}": {
+      "schema": { "$ref": "#/entities/TestTrack" },
+      "description": "Seeded 6-track assessment catalog."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin-readable site-wide activity and moderation audit trail."
+    },
+    "/cmsContent/{blockId}": {
+      "schema": { "$ref": "#/entities/CmsBlock" },
+      "description": "Bilingual CMS blocks managed by platform admins."
+    },
+    "/platformMetrics/{metricId}": {
+      "schema": { "$ref": "#/entities/PlatformMetric" },
+      "description": "Monthly revenue and user growth metrics for admin analytics."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSetting" },
+      "description": "Admin-managed Firebase, Google, Social Media, and AI runtime settings."
+    },
+    "/rolePermissions/{roleId}": {
+      "schema": { "$ref": "#/entities/RolePermissionPolicy" },
+      "description": "RBAC permission matrix across ADMIN, EMPLOYER, JOB_SEEKER, and BLOGGER roles."
+    },
+    "/userActivityLogs/{eventId}": {
+      "schema": { "$ref": "#/entities/UserActivityLog" },
+      "description": "Per-user immutable activity timeline readable by owner and platform admins."
+    },
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Public website branding, logo, colors, menu structure, and blog sidebar configuration."
+    },
+    "/cmsPages/{pageId}": {
+      "schema": { "$ref": "#/entities/CmsPage" },
+      "description": "Custom pages and blog posts built with modular CMS blocks and templates."
+    },
+    "/newsletterSubscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/NewsletterSubscriber" },
+      "description": "Newsletter email subscribers isolated to admin read access."
+    },
+    "/cmsFormSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/CmsFormSubmission" },
+      "description": "Lead and contact form submissions from custom CMS pages isolated to admin read access."
+    },
+    "/emailNotifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/EmailNotification" },
+      "description": "Automated candidate email notification logs scoped to sender, recipient candidate, or admin."
+    },
+    "/interviewMonitors/{monitorId}": {
+      "schema": { "$ref": "#/entities/InterviewMonitor" },
+      "description": "Post-screening interview monitoring records scoped to job owner employer or admin."
+    }
+  }
+}

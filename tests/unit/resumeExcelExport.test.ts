@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import {
   buildResumeExcelSheetObjects,
@@ -111,3 +113,37 @@ test('parseJsonFromModelText handles markdown fenced Claude JSON safely', () => 
   assert.equal(parsed.name, 'Nour Hassan');
   assert.equal(parsed.graduationYear, 2019);
 });
+
+test('Live Excel AI is restricted to EMPLOYER and ADMIN on server and in Resumes & ATS UI', () => {
+  const root = process.cwd();
+  const serverSrc = readFileSync(resolve(root, 'server.ts'), 'utf8');
+  const uploadZoneSrc = readFileSync(
+    resolve(root, 'src/components/phase6/ResumeUploadZone.tsx'),
+    'utf8'
+  );
+  const excelPanelSrc = readFileSync(
+    resolve(root, 'src/components/phase6/LiveExcelExtractorPanel.tsx'),
+    'utf8'
+  );
+  const workspaceSrc = readFileSync(
+    resolve(root, 'src/components/phase6/Phase6ResumesWorkspace.tsx'),
+    'utf8'
+  );
+
+  // Server endpoint must require verified Employer or Admin role
+  assert.match(
+    serverSrc,
+    /app\.post\(\s*'\/api\/resumes\/extract-excel',\s*requireVerifiedEmployerOrAdmin,/
+  );
+
+  // Dedicated panel must gate on EMPLOYER and ADMIN only
+  assert.match(excelPanelSrc, /allowedRoles=\{\['EMPLOYER', 'ADMIN'\]\}/);
+  assert.ok(!excelPanelSrc.includes("'JOB_SEEKER'"));
+
+  // Job Seeker workspace & upload zone must not expose Live Excel AI
+  assert.ok(!uploadZoneSrc.includes('extractResumeToExcelViaApi'));
+  assert.ok(!uploadZoneSrc.includes('alsoExtractToExcel'));
+  assert.ok(!uploadZoneSrc.includes("'EXCEL'"));
+  assert.match(workspaceSrc, /isJobSeekerBlockedFromExcel/);
+});
+

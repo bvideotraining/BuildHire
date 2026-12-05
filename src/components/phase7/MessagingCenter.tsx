@@ -21,12 +21,13 @@ import {
   type ServerOutboxPreviewItem,
 } from '../../lib/notificationService';
 import {
-  fetchCandidateInvitations,
-  fetchEmployerInvitations,
-  fetchMyMessageThreads,
-  fetchThreadMessages,
+  markThreadAsRead,
   respondToInvitation,
   sendThreadMessage,
+  subscribeCandidateInvitations,
+  subscribeEmployerInvitations,
+  subscribeMyMessageThreads,
+  subscribeThreadMessages,
   type JobInvitationDoc,
   type MessageThreadDoc,
   type ThreadMessageDoc,
@@ -102,32 +103,27 @@ function MessagingCenterInner({
     }
   }, [user?.uid, effectiveRole]);
 
-  const loadInbox = useCallback(async () => {
+  useEffect(() => {
     if (!user?.uid) return;
     setLoadingThreads(true);
-    try {
-      const [threadList, inviteList] = await Promise.all([
-        fetchMyMessageThreads(user.uid, effectiveRole),
-        effectiveRole === 'JOB_SEEKER'
-          ? fetchCandidateInvitations(user.uid)
-          : fetchEmployerInvitations(user.uid),
-      ]);
+    const unsubThreads = subscribeMyMessageThreads(user.uid, effectiveRole, (threadList) => {
       setThreads(threadList);
-      setInvitations(inviteList);
+      setLoadingThreads(false);
       if (!activeThread && threadList.length > 0) {
         onSelectThread(threadList[0]);
       }
-    } catch {
-      // Handled cleanly
-    } finally {
-      setLoadingThreads(false);
-    }
-  }, [user?.uid, effectiveRole, activeThread, onSelectThread]);
+    });
+    const unsubInvites =
+      effectiveRole === 'JOB_SEEKER'
+        ? subscribeCandidateInvitations(user.uid, setInvitations)
+        : subscribeEmployerInvitations(user.uid, setInvitations);
 
-  useEffect(() => {
-    void loadInbox();
     void loadEmailActivity();
-  }, [loadInbox, loadEmailActivity]);
+    return () => {
+      unsubThreads();
+      unsubInvites();
+    };
+  }, [user?.uid, effectiveRole, activeThread, onSelectThread, loadEmailActivity]);
 
   useEffect(() => {
     const onUpdated = () => {
@@ -142,42 +138,45 @@ function MessagingCenterInner({
       setMessages([]);
       return;
     }
-    let active = true;
     setLoadingMsgs(true);
-    fetchThreadMessages(activeThread.id)
-      .then((list) => {
-        if (active) setMessages(list);
-      })
-      .catch(() => {
-        // Handled cleanly
-      })
-      .finally(() => {
-        if (active) setLoadingMsgs(false);
-      });
+    const unsub = subscribeThreadMessages(activeThread.id, (list) => {
+      setMessages(list);
+      setLoadingMsgs(false);
+    });
     return () => {
-      active = false;
+      unsub();
     };
   }, [activeThread?.id]);
+
+  useEffect(() => {
+    if (!activeThread?.id || !user?.uid) return;
+    const isEmployerParticipant = activeThread.employerUid === user.uid;
+    const unread = isEmployerParticipant
+      ? activeThread.employerUnreadCount ?? 0
+      : activeThread.candidateUnreadCount ?? 0;
+    if (unread > 0) {
+      void markThreadAsRead(activeThread.id, isEmployerParticipant ? 'EMPLOYER' : 'CANDIDATE');
+    }
+  }, [
+    activeThread?.id,
+    activeThread?.employerUid,
+    activeThread?.employerUnreadCount,
+    activeThread?.candidateUnreadCount,
+    user?.uid,
+  ]);
 
   const handleSend = async () => {
     if (!user?.uid || !activeThread || !composer.trim()) return;
     setSending(true);
     try {
-      const sent = await sendThreadMessage({
+      await sendThreadMessage({
         threadId: activeThread.id,
         senderUid: user.uid,
         senderName: userDoc?.displayName || user.displayName || 'BuildHire Member',
         senderRole: effectiveRole ?? 'EMPLOYER',
         body: composer,
+        thread: activeThread,
       });
-      setMessages((prev) => [...prev, sent]);
-      setThreads((prev) =>
-        prev.map((t) =>
-          t.id === activeThread.id
-            ? { ...t, lastMessagePreview: sent.body.slice(0, 240), lastSenderUid: sent.senderUid }
-            : t
-        )
-      );
       setComposer('');
     } catch (err) {
       onPushToast({
@@ -252,8 +251,11 @@ function MessagingCenterInner({
             ) : (
               threads.map((thread) => {
                 const isSelected = activeThread?.id === thread.id;
-                const peerName =
-                  thread.employerUid === user?.uid ? thread.candidateName : thread.companyName;
+                const isEmployerParticipant = thread.employerUid === user?.uid;
+                const peerName = isEmployerParticipant ? thread.candidateName : thread.companyName;
+                const unreadCount = isEmployerParticipant
+                  ? thread.employerUnreadCount ?? 0
+                  : thread.candidateUnreadCount ?? 0;
                 return (
                   <button
                     key={thread.id}
@@ -265,7 +267,16 @@ function MessagingCenterInner({
                         : 'border-border bg-card hover:bg-secondary/40'
                     }`}
                   >
-                    <p className="font-display text-sm font-semibold text-foreground">{peerName}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-display text-sm font-semibold text-foreground">
+                        {peerName}
+                      </p>
+                      {unreadCount > 0 && (
+                        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 font-mono text-[10px] font-bold text-primary-foreground tabular-nums">
+                          {unreadCount}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] font-medium text-primary">{thread.jobTitle}</p>
                     <p className="mt-1 truncate text-xs text-muted-foreground">
                       {thread.lastMessagePreview}

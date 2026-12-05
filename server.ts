@@ -34,6 +34,20 @@ import {
   type ExcelExtractionProviderPreference,
   type ExtractedResumeExcelRaw,
 } from './src/lib/resumeExcelExport.ts';
+import {
+  getResumeFileExtension,
+  MAX_RESUME_FILE_BYTES,
+  validateResumeBinaryBuffer,
+} from './src/lib/resumeFileSecurity.ts';
+import {
+  buildClaudeSonnet55RequestBody,
+  hasExtractedResumeBankContent,
+  RESUME_BANK_CLAUDE_EFFORT,
+  RESUME_BANK_CLAUDE_MODEL,
+  RESUME_BANK_GEMINI_FALLBACK_MODEL,
+  RESUME_BANK_SYSTEM_PROMPT,
+  type ResumeBankExtractionRaw,
+} from './src/lib/resumeBankSheet.ts';
 
 interface FirebaseAppletConfig {
   apiKey: string;
@@ -53,7 +67,7 @@ const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseAppletConfig;
 const ADMIN_BOOTSTRAP_EMAIL = 'hr.mecgegypt@gmail.com';
 
-const MAX_RESUME_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_RESUME_BYTES = MAX_RESUME_FILE_BYTES; // 5 MB
 
 const PARSED_RESUME_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -156,9 +170,27 @@ function getAnthropicApiKey(): string | null {
   return key;
 }
 
+function resolveAnthropicModelAlias(rawModel: string | undefined): string {
+  const configured = (rawModel || '').trim();
+  if (!configured) return 'claude-sonnet-4-5-20250929';
+  const lower = configured.toLowerCase();
+  if (lower === 'sonnet' || lower === 'claude-sonnet') {
+    return 'claude-sonnet-4-5-20250929';
+  }
+  if (lower === 'opus' || lower === 'claude-opus') {
+    return 'claude-opus-4-1-20250805';
+  }
+  if (lower === 'haiku' || lower === 'claude-haiku') {
+    return 'claude-haiku-4-5-20251001';
+  }
+  if (configured.startsWith('claude-')) {
+    return configured;
+  }
+  return 'claude-sonnet-4-5-20250929';
+}
+
 function getAnthropicModel(): string {
-  const configured = process.env.ANTHROPIC_MODEL?.trim();
-  return configured || 'claude-sonnet-4-20250514';
+  return resolveAnthropicModelAlias(process.env.ANTHROPIC_MODEL);
 }
 
 const EXCEL_EXTRACTION_SYSTEM_PROMPT = `You are a precision CV/resume structured-data extractor for an Excel tracking spreadsheet.
@@ -315,6 +347,230 @@ async function extractResumeExcelViaClaude(params: {
   }
 
   return parseJsonFromModelText(textBlock) as ExtractedResumeExcelRaw;
+}
+
+const RESUME_BANK_GEMINI_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    applicantName: { type: Type.STRING },
+    dateOfBirth: { type: Type.STRING },
+    explicitAge: { type: Type.NUMBER, nullable: true },
+    phoneNo: { type: Type.STRING },
+    addressArea: { type: Type.STRING },
+    addressCity: { type: Type.STRING },
+    educationDegree: { type: Type.STRING },
+    universityName: { type: Type.STRING },
+    major: { type: Type.STRING },
+    graduationYear: { type: Type.STRING },
+    courses: { type: Type.ARRAY, items: { type: Type.STRING } },
+    skills: {
+      type: Type.OBJECT,
+      properties: {
+        language: { type: Type.ARRAY, items: { type: Type.STRING } },
+        softSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+        software: { type: Type.ARRAY, items: { type: Type.STRING } },
+        technical: { type: Type.ARRAY, items: { type: Type.STRING } },
+      },
+    },
+    totalYearsExperience: { type: Type.STRING },
+    latestJobTitle: { type: Type.STRING },
+    companyName: { type: Type.STRING },
+    startEndMonthYear: { type: Type.STRING },
+    duties: { type: Type.STRING },
+    achievements: { type: Type.STRING },
+  },
+};
+
+async function callAnthropicMessages(params: {
+  apiKey: string;
+  body: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<ResumeBankExtractionRaw> {
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    signal: AbortSignal.timeout(params.timeoutMs ?? 12000),
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': params.apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify(params.body),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: { message?: string; type?: string };
+    content?: Array<{ type?: string; text?: string }>;
+  };
+
+  if (!response.ok) {
+    const err = new Error(
+      payload.error?.message || `Claude API request failed with HTTP ${response.status}.`
+    ) as Error & { statusCode?: number };
+    err.statusCode = response.status;
+    throw err;
+  }
+
+  const textBlock = (payload.content || [])
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text || '')
+    .join('\n')
+    .trim();
+
+  if (!textBlock) {
+    throw new Error('Claude returned an empty extraction response.');
+  }
+
+  return parseJsonFromModelText(textBlock) as ResumeBankExtractionRaw;
+}
+
+function buildAnthropicResumeContent(params: {
+  mode: 'pdf' | 'text';
+  buffer?: Buffer;
+  extractedText?: string;
+}): Array<Record<string, unknown>> {
+  if (params.mode === 'pdf' && params.buffer) {
+    return [
+      {
+        type: 'document',
+        source: {
+          type: 'base64',
+          media_type: 'application/pdf',
+          data: params.buffer.toString('base64'),
+        },
+      },
+      {
+        type: 'text',
+        text: 'Extract every candidate field and categorized skills into the exact Resume Bank JSON schema.',
+      },
+    ];
+  }
+  return [
+    {
+      type: 'text',
+      text: `Extract every candidate field and categorized skills into the exact Resume Bank JSON schema from this resume:\n\n${(params.extractedText || '').slice(0, 24000)}`,
+    },
+  ];
+}
+
+async function extractResumeBankViaClaudeSonnet55(params: {
+  apiKey: string;
+  ext: string;
+  buffer?: Buffer;
+  extractedText?: string;
+}): Promise<{ extracted: ResumeBankExtractionRaw; usedModel: string; usedEffort: string }> {
+  const canSendPdfBinary = params.ext === '.pdf' && Boolean(params.buffer);
+  const textFallback = (params.extractedText || '').trim();
+  const hasTextFallback = textFallback.length >= 20;
+
+  const attemptModes: Array<'pdf' | 'text'> = canSendPdfBinary
+    ? hasTextFallback
+      ? ['pdf', 'text']
+      : ['pdf']
+    : ['text'];
+
+  const configuredAlias = resolveAnthropicModelAlias(process.env.ANTHROPIC_MODEL);
+  type ClaudeCandidateConfig = {
+    model: string;
+    adaptive: boolean;
+    effort: 'low' | 'medium' | 'high' | 'standard';
+    timeoutMs: number;
+  };
+  const candidateConfigsRaw: ClaudeCandidateConfig[] = [
+    {
+      model: RESUME_BANK_CLAUDE_MODEL,
+      adaptive: true,
+      effort: RESUME_BANK_CLAUDE_EFFORT,
+      timeoutMs: 8000,
+    },
+    {
+      model: 'claude-sonnet-4-6',
+      adaptive: true,
+      effort: RESUME_BANK_CLAUDE_EFFORT,
+      timeoutMs: 12000,
+    },
+    {
+      model: configuredAlias,
+      adaptive: false,
+      effort: 'standard',
+      timeoutMs: 12000,
+    },
+  ];
+  const candidateConfigs = candidateConfigsRaw.filter(
+    (cfg, idx, arr) => arr.findIndex((other) => other.model === cfg.model) === idx
+  );
+
+  let lastError: Error = new Error('Claude extraction failed.');
+  const deadlineMs = Date.now() + 20000;
+  const unavailableModels = new Set<string>();
+
+  for (const mode of attemptModes) {
+    const userContent = buildAnthropicResumeContent({
+      mode,
+      buffer: params.buffer,
+      extractedText: textFallback,
+    });
+
+    for (const cfg of candidateConfigs) {
+      if (unavailableModels.has(cfg.model)) continue;
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs < 1500) {
+        throw lastError;
+      }
+
+      const requestBody = cfg.adaptive
+        ? buildClaudeSonnet55RequestBody({
+            systemPrompt: RESUME_BANK_SYSTEM_PROMPT,
+            userContent,
+            model: cfg.model,
+            effort:
+              cfg.effort === 'low' || cfg.effort === 'medium' || cfg.effort === 'high'
+                ? cfg.effort
+                : 'medium',
+          })
+        : {
+            model: cfg.model,
+            max_tokens: 4096,
+            temperature: 0,
+            system: RESUME_BANK_SYSTEM_PROMPT,
+            messages: [{ role: 'user', content: userContent }],
+          };
+
+      try {
+        const extracted = await callAnthropicMessages({
+          apiKey: params.apiKey,
+          body: requestBody,
+          timeoutMs: Math.min(cfg.timeoutMs, remainingMs),
+        });
+        if (!hasExtractedResumeBankContent(extracted)) {
+          lastError = new Error('Claude returned an empty JSON object for this resume.');
+          continue;
+        }
+        return {
+          extracted,
+          usedModel: cfg.model,
+          usedEffort: cfg.effort,
+        };
+      } catch (err) {
+        const status = (err as { statusCode?: number })?.statusCode;
+        const errName = err instanceof Error ? err.name : '';
+        lastError = err instanceof Error ? err : new Error('Claude extraction failed.');
+        // Auth/quota/rate errors apply across models; fail fast so auto mode falls back to Gemini
+        if (status === 401 || status === 403 || status === 429) {
+          throw lastError;
+        }
+        if (status === 404) {
+          unavailableModels.add(cfg.model);
+        }
+        // If PDF binary timed out, jump directly to text mode (or fail over to Gemini)
+        if (errName === 'TimeoutError' || errName === 'AbortError') {
+          break;
+        }
+        continue;
+      }
+    }
+  }
+
+  throw lastError;
 }
 
 const LINKEDIN_STATE_TTL_MS = 10 * 60 * 1000;
@@ -542,7 +798,7 @@ async function requireVerifiedEmployerOrAdmin(
     ]);
 
     if (accountStatus === 'SUSPENDED') {
-      res.status(403).json({ error: 'Suspended accounts cannot send candidate notifications.' });
+      res.status(403).json({ error: 'Suspended accounts cannot access Employer or Admin operations.' });
       return;
     }
 
@@ -555,25 +811,14 @@ async function requireVerifiedEmployerOrAdmin(
     }
 
     res.status(403).json({
-      error: 'Only verified Employer or Admin accounts can dispatch candidate email notifications.',
+      error: 'Only verified Employer or Admin accounts can access this operation.',
     });
   });
 }
 
-function getFileExtension(fileName: string): string {
-  const idx = fileName.lastIndexOf('.');
-  return idx >= 0 ? fileName.slice(idx).toLowerCase() : '';
-}
-
-function isPdfBuffer(buf: Buffer): boolean {
-  return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
-}
-
-function isZipOrDocxBuffer(buf: Buffer): boolean {
-  return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
-}
-
-async function startServer() {
+export async function createBuildHireApp(options?: {
+  includeStaticOrVite?: boolean;
+}): Promise<express.Express> {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
@@ -600,6 +845,8 @@ async function startServer() {
       hasAnthropicApiKey,
       hasAnthropicModelEnv,
       anthropicModel: getAnthropicModel(),
+      resumeBankClaudeModel: RESUME_BANK_CLAUDE_MODEL,
+      resumeBankClaudeEffort: RESUME_BANK_CLAUDE_EFFORT,
       linkedinOAuthConfigured: Boolean(getLinkedInOAuthConfig()),
       hasLinkedinClientId,
       hasLinkedinClientSecret,
@@ -1178,8 +1425,8 @@ async function startServer() {
       }
 
       const fileName = body.fileName.trim();
-      const ext = getFileExtension(fileName);
-      if (!['.pdf', '.docx', '.txt'].includes(ext)) {
+      const rawExt = getResumeFileExtension(fileName);
+      if (!['.pdf', '.docx', '.txt'].includes(rawExt)) {
         res.status(400).json({
           error: 'Unsupported file format. Upload a .pdf, .docx, or .txt resume.',
         });
@@ -1198,19 +1445,22 @@ async function startServer() {
         return;
       }
 
-      // Signature / safety scan before forwarding to Gemini
+      const scanResult = validateResumeBinaryBuffer(fileName, buffer);
+      if (!scanResult.valid) {
+        res.status(400).json({
+          error: scanResult.reason || 'Invalid file signature detected during security scan.',
+        });
+        return;
+      }
+      const ext = scanResult.ext;
+
+      // Signature / safety scan passed before forwarding to Gemini
       let contentParts: Array<
         { text: string } | { inlineData: { mimeType: string; data: string } }
       >;
       let extractedPreview = '';
 
       if (ext === '.pdf') {
-        if (!isPdfBuffer(buffer)) {
-          res.status(400).json({
-            error: 'Invalid PDF signature detected during security scan.',
-          });
-          return;
-        }
         contentParts = [
           {
             inlineData: {
@@ -1224,12 +1474,6 @@ async function startServer() {
         ];
         extractedPreview = `PDF document (${Math.round(buffer.length / 1024)} KB) scanned and parsed by Gemini.`;
       } else if (ext === '.docx') {
-        if (!isZipOrDocxBuffer(buffer)) {
-          res.status(400).json({
-            error: 'Invalid DOCX archive signature detected during security scan.',
-          });
-          return;
-        }
         try {
           const result = await mammoth.extractRawText({ buffer });
           const text = result.value.trim().slice(0, 24000);
@@ -1297,7 +1541,7 @@ async function startServer() {
 
   app.post(
     '/api/resumes/extract-excel',
-    requireVerifiedFirebaseUser,
+    requireVerifiedEmployerOrAdmin,
     async (req: VerifiedRequest, res: Response) => {
       const body = req.body as {
         fileName?: unknown;
@@ -1345,8 +1589,8 @@ async function startServer() {
       }
 
       const fileName = body.fileName.trim();
-      const ext = getFileExtension(fileName);
-      if (!['.pdf', '.docx', '.txt'].includes(ext)) {
+      const rawExt = getResumeFileExtension(fileName);
+      if (!['.pdf', '.docx', '.txt'].includes(rawExt)) {
         res.status(400).json({
           error: 'Unsupported file format. Upload a .pdf, .docx, or .txt resume.',
         });
@@ -1365,21 +1609,17 @@ async function startServer() {
         return;
       }
 
+      const scanResult = validateResumeBinaryBuffer(fileName, buffer);
+      if (!scanResult.valid) {
+        res.status(400).json({
+          error: scanResult.reason || 'Invalid file signature detected during security scan.',
+        });
+        return;
+      }
+      const ext = scanResult.ext;
+
       let extractedText = '';
-      if (ext === '.pdf') {
-        if (!isPdfBuffer(buffer)) {
-          res.status(400).json({
-            error: 'Invalid PDF signature detected during security scan.',
-          });
-          return;
-        }
-      } else if (ext === '.docx') {
-        if (!isZipOrDocxBuffer(buffer)) {
-          res.status(400).json({
-            error: 'Invalid DOCX archive signature detected during security scan.',
-          });
-          return;
-        }
+      if (ext === '.docx') {
         try {
           const result = await mammoth.extractRawText({ buffer });
           extractedText = result.value.trim().slice(0, 24000);
@@ -1393,7 +1633,7 @@ async function startServer() {
           res.status(400).json({ error: 'Failed to read DOCX document structure.' });
           return;
         }
-      } else {
+      } else if (ext === '.txt') {
         extractedText = buffer.toString('utf-8').trim().slice(0, 24000);
         if (extractedText.length < 20) {
           res.status(400).json({ error: 'The uploaded text file is too short to parse.' });
@@ -1409,24 +1649,30 @@ async function startServer() {
       try {
         if (activeProvider === 'claude' && anthropicKey) {
           const model = getAnthropicModel();
-          const extracted = await extractResumeExcelViaClaude({
-            apiKey: anthropicKey,
-            model,
-            ext,
-            buffer,
-            extractedText,
-          });
-          res.json({
-            extracted,
-            sourceFileName: fileName,
-            provider: 'claude' as const,
-            model,
-            virusScan: {
-              status: 'CLEAN' as const,
-              scannedBytes: buffer.length,
-            },
-          });
-          return;
+          try {
+            const extracted = await extractResumeExcelViaClaude({
+              apiKey: anthropicKey,
+              model,
+              ext,
+              buffer,
+              extractedText,
+            });
+            res.json({
+              extracted,
+              sourceFileName: fileName,
+              provider: 'claude' as const,
+              model,
+              virusScan: {
+                status: 'CLEAN' as const,
+                scannedBytes: buffer.length,
+              },
+            });
+            return;
+          } catch (claudeErr) {
+            if (requestedProvider === 'claude' || !geminiAi) {
+              throw claudeErr;
+            }
+          }
         }
 
         if (!geminiAi) {
@@ -1483,6 +1729,254 @@ async function startServer() {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Resume Excel extraction failed.';
+        res.status(502).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/resume-bank/extract',
+    requireVerifiedEmployerOrAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      const body = req.body as {
+        sourceType?: unknown;
+        fileName?: unknown;
+        fileBase64?: unknown;
+        resumeText?: unknown;
+        fallbackResumeText?: unknown;
+        provider?: unknown;
+      };
+
+      const requestedProvider: ExcelExtractionProviderPreference =
+        body.provider === 'claude' || body.provider === 'gemini' ? body.provider : 'auto';
+
+      const anthropicKey = getAnthropicApiKey();
+      const geminiAi = getGeminiClient();
+
+      if (requestedProvider === 'claude' && !anthropicKey) {
+        res.status(503).json({
+          error:
+            'ANTHROPIC_API_KEY is not configured on the server. Add it in Settings > Secrets to extract with Claude Sonnet 5.5, or leave Auto mode enabled.',
+        });
+        return;
+      }
+      if (requestedProvider === 'gemini' && !geminiAi) {
+        res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to enable resume extraction.',
+        });
+        return;
+      }
+      if (!anthropicKey && !geminiAi) {
+        res.status(503).json({
+          error:
+            'No AI extraction key is configured on the server. Add ANTHROPIC_API_KEY or GEMINI_API_KEY in Settings > Secrets.',
+        });
+        return;
+      }
+
+      const fileName =
+        typeof body.fileName === 'string' && body.fileName.trim().length >= 2
+          ? body.fileName.trim().slice(0, 180)
+          : 'candidate-resume.txt';
+
+      const fallbackResumeText =
+        typeof body.fallbackResumeText === 'string'
+          ? body.fallbackResumeText.trim().slice(0, 24000)
+          : '';
+
+      let ext = '.txt';
+      let buffer: Buffer | undefined;
+      let extractedText = '';
+      let scannedBytes = 0;
+
+      if (body.sourceType === 'STRUCTURED') {
+        if (typeof body.resumeText !== 'string' || body.resumeText.trim().length < 20) {
+          res.status(400).json({ error: 'Structured resume content is too short to extract.' });
+          return;
+        }
+        extractedText = body.resumeText.trim().slice(0, 24000);
+        scannedBytes = Buffer.byteLength(extractedText, 'utf-8');
+      } else {
+        if (typeof body.fileBase64 !== 'string' || !body.fileBase64.trim()) {
+          res.status(400).json({ error: 'Invalid binary resume payload.' });
+          return;
+        }
+
+        const rawExt = getResumeFileExtension(fileName);
+        if (!['.pdf', '.docx', '.txt'].includes(rawExt)) {
+          res.status(400).json({
+            error: 'Unsupported file format. Upload or select a .pdf, .docx, or .txt resume.',
+          });
+          return;
+        }
+
+        const rawBase64 = body.fileBase64.replace(/^data:[^;]+;base64,/, '');
+        if (rawBase64.length > 7_500_000) {
+          res.status(413).json({ error: 'File exceeds the 5 MB upload limit.' });
+          return;
+        }
+
+        buffer = Buffer.from(rawBase64, 'base64');
+        if (buffer.length === 0 || buffer.length > MAX_RESUME_BYTES) {
+          res.status(400).json({ error: 'Resume file must be between 1 byte and 5 MB.' });
+          return;
+        }
+
+        const scanResult = validateResumeBinaryBuffer(fileName, buffer);
+        if (!scanResult.valid) {
+          res.status(400).json({
+            error: scanResult.reason || 'Invalid file signature detected during security scan.',
+          });
+          return;
+        }
+
+        ext = scanResult.ext;
+        scannedBytes = buffer.length;
+
+        if (ext === '.docx') {
+          try {
+            const result = await mammoth.extractRawText({ buffer });
+            extractedText = result.value.trim().slice(0, 24000);
+            if (extractedText.length < 20) {
+              res.status(400).json({
+                error: 'The selected DOCX resume contains no readable text.',
+              });
+              return;
+            }
+          } catch {
+            res.status(400).json({ error: 'Failed to read DOCX document structure.' });
+            return;
+          }
+        } else if (ext === '.txt') {
+          extractedText = buffer.toString('utf-8').trim().slice(0, 24000);
+          if (extractedText.length < 20) {
+            res.status(400).json({ error: 'The selected text resume is too short to parse.' });
+            return;
+          }
+        } else if (ext === '.pdf' && fallbackResumeText) {
+          extractedText = fallbackResumeText;
+        }
+      }
+
+      const activeProvider: ExcelExtractionProvider =
+        requestedProvider === 'claude' || (requestedProvider === 'auto' && Boolean(anthropicKey))
+          ? 'claude'
+          : 'gemini';
+
+      try {
+        if (activeProvider === 'claude' && anthropicKey) {
+          try {
+            const claudeRes = await extractResumeBankViaClaudeSonnet55({
+              apiKey: anthropicKey,
+              ext,
+              buffer,
+              extractedText: extractedText || fallbackResumeText,
+            });
+            res.json({
+              extracted: claudeRes.extracted,
+              sourceFileName: fileName,
+              provider: 'claude' as const,
+              model: claudeRes.usedModel,
+              effort: claudeRes.usedEffort,
+              virusScan: {
+                status: 'CLEAN' as const,
+                scannedBytes,
+              },
+            });
+            return;
+          } catch (claudeErr) {
+            if (requestedProvider === 'claude' || !geminiAi) {
+              throw claudeErr;
+            }
+            // Auto mode: seamlessly fall back to Gemini when Claude API fails, rejects model, or times out
+          }
+        }
+
+        if (!geminiAi) {
+          res.status(503).json({
+            error: 'AI extraction provider unavailable. Check Settings > Secrets.',
+          });
+          return;
+        }
+
+        const geminiModel = RESUME_BANK_GEMINI_FALLBACK_MODEL;
+        const textBody = (extractedText || fallbackResumeText).trim();
+        const runGeminiExtraction = async (useTextOnly: boolean): Promise<ResumeBankExtractionRaw> => {
+          const contentParts =
+            !useTextOnly && ext === '.pdf' && buffer
+              ? [
+                  {
+                    inlineData: {
+                      mimeType: 'application/pdf',
+                      data: buffer.toString('base64'),
+                    },
+                  },
+                  {
+                    text: 'Extract every candidate field and categorized skills into the Resume Bank JSON schema.',
+                  },
+                ]
+              : [
+                  {
+                    text: `Extract every candidate field and categorized skills into the Resume Bank JSON schema:\n\n${textBody}`,
+                  },
+                ];
+
+          const response = await geminiAi.models.generateContent({
+            model: geminiModel,
+            contents: { parts: contentParts },
+            config: {
+              temperature: 0,
+              systemInstruction: RESUME_BANK_SYSTEM_PROMPT,
+              responseMimeType: 'application/json',
+              responseSchema: RESUME_BANK_GEMINI_SCHEMA,
+            },
+          });
+
+          const parsedText = (response.text ?? '{}').trim();
+          return parseJsonFromModelText(parsedText) as ResumeBankExtractionRaw;
+        };
+
+        let extracted: ResumeBankExtractionRaw;
+        try {
+          extracted = await runGeminiExtraction(false);
+          if (
+            ext === '.pdf' &&
+            !hasExtractedResumeBankContent(extracted) &&
+            textBody.length >= 20
+          ) {
+            extracted = await runGeminiExtraction(true);
+          }
+        } catch (binaryGeminiErr) {
+          if (ext === '.pdf' && textBody.length >= 20) {
+            extracted = await runGeminiExtraction(true);
+          } else {
+            throw binaryGeminiErr;
+          }
+        }
+
+        if (!hasExtractedResumeBankContent(extracted)) {
+          res.status(422).json({
+            error:
+              'No readable candidate fields could be extracted from this resume file. Ensure the PDF/DOCX/TXT contains selectable text or clear scanned pages.',
+          });
+          return;
+        }
+
+        res.json({
+          extracted,
+          sourceFileName: fileName,
+          provider: 'gemini' as const,
+          model: geminiModel,
+          effort: 'standard',
+          virusScan: {
+            status: 'CLEAN' as const,
+            scannedBytes,
+          },
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Resume Bank AI extraction failed.';
         res.status(502).json({ error: message });
       }
     }
@@ -1781,67 +2275,76 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  const distDir = path.resolve(process.cwd(), 'dist');
-  const distIndexPath = path.join(distDir, 'index.html');
-  const hasDistBuild = fs.existsSync(distIndexPath);
-  const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
-  const useProductionStatic =
-    process.env.NODE_ENV === 'production' ||
-    Boolean(process.env.K_SERVICE && hasDistBuild) ||
-    (!isDevLifecycle && process.env.npm_lifecycle_event === 'start' && hasDistBuild);
+  if (options?.includeStaticOrVite !== false) {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    const distIndexPath = path.join(distDir, 'index.html');
+    const hasDistBuild = fs.existsSync(distIndexPath);
+    const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
+    const useProductionStatic =
+      process.env.NODE_ENV === 'production' ||
+      Boolean(process.env.K_SERVICE && hasDistBuild) ||
+      (!isDevLifecycle && process.env.npm_lifecycle_event === 'start' && hasDistBuild);
 
-  if (!useProductionStatic) {
-    const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    app.use(
-      '/assets',
-      express.static(path.join(distDir, 'assets'), {
-        maxAge: '1y',
-        immutable: true,
-        fallthrough: true,
-      })
-    );
-    app.use('/assets/*', (_req, res) => {
-      res.status(404).type('text/plain').send('Asset not found.');
-    });
-    app.use(
-      express.static(distDir, {
-        index: false,
-        setHeaders(res, filePath) {
-          if (filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-          }
-        },
-      })
-    );
-    app.get('*', (req, res) => {
-      if (path.extname(req.path)) {
-        res.status(404).type('text/plain').send('Resource not found.');
-        return;
-      }
-      if (!fs.existsSync(distIndexPath)) {
-        res
-          .status(503)
-          .type('text/html')
-          .send(
-            '<!doctype html><html><body style="font-family:system-ui;padding:32px"><h1>BuildHire</h1><p>Application build is missing. Run <code>npm run build</code> and restart the server.</p></body></html>'
-          );
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      res.sendFile(distIndexPath);
-    });
+    if (!useProductionStatic) {
+      const { createServer } = await import('vite');
+      const vite = await createServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      app.use(
+        '/assets',
+        express.static(path.join(distDir, 'assets'), {
+          maxAge: '1y',
+          immutable: true,
+          fallthrough: true,
+        })
+      );
+      app.use('/assets/*', (_req, res) => {
+        res.status(404).type('text/plain').send('Asset not found.');
+      });
+      app.use(
+        express.static(distDir, {
+          index: false,
+          setHeaders(res, filePath) {
+            if (filePath.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            }
+          },
+        })
+      );
+      app.get('*', (req, res) => {
+        if (path.extname(req.path)) {
+          res.status(404).type('text/plain').send('Resource not found.');
+          return;
+        }
+        if (!fs.existsSync(distIndexPath)) {
+          res
+            .status(503)
+            .type('text/html')
+            .send(
+              '<!doctype html><html><body style="font-family:system-ui;padding:32px"><h1>BuildHire</h1><p>Application build is missing. Run <code>npm run build</code> and restart the server.</p></body></html>'
+            );
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.sendFile(distIndexPath);
+      });
+    }
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createBuildHireApp({ includeStaticOrVite: true });
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`BuildHire server listening on http://0.0.0.0:${port}`);
   });
 }
 
-void startServer();
+if (process.env.BUILDHIRE_NO_LISTEN !== '1') {
+  void startServer();
+}

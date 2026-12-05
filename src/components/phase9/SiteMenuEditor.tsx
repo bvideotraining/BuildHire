@@ -227,6 +227,7 @@ export function SiteMenuEditor({
                   <option value="phase4">Auth & Onboarding</option>
                   <option value="phase5">Jobs & Sharing</option>
                   <option value="phase6">Resumes & Ats</option>
+                  <option value="resume-bank">Resume Bank</option>
                   <option value="phase7">Talent & Pipeline</option>
                   <option value="phase8">Assessments</option>
                   <option value="phase9">Admin & CMS</option>

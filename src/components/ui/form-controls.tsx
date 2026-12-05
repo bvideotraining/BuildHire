@@ -90,12 +90,13 @@ Select.displayName = 'Select';
 interface CheckboxProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
-  label: string;
+  label?: string;
+  ariaLabel?: string;
   id?: string;
   disabled?: boolean;
 }
 
-export function Checkbox({ checked, onChange, label, id, disabled }: CheckboxProps) {
+export function Checkbox({ checked, onChange, label, ariaLabel, id, disabled }: CheckboxProps) {
   return (
     <label
       htmlFor={id}
@@ -109,6 +110,7 @@ export function Checkbox({ checked, onChange, label, id, disabled }: CheckboxPro
         type="button"
         role="checkbox"
         aria-checked={checked}
+        aria-label={ariaLabel || label}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cn(
@@ -120,7 +122,7 @@ export function Checkbox({ checked, onChange, label, id, disabled }: CheckboxPro
       >
         {checked && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
       </button>
-      <span>{label}</span>
+      {label ? <span>{label}</span> : null}
     </label>
   );
 }

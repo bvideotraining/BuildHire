@@ -59,8 +59,8 @@ export const UI_COPY = {
   exportAction: { en: 'Download Spec MD', ar: 'تحميل المواصفات' },
   copied: { en: 'Copied to clipboard', ar: 'تم النسخ' },
   phaseKicker: {
-    en: 'Phase 01 · Product Architecture & Domain Specification',
-    ar: 'المرحلة 01 · هندسة المنتج ومواصفات النظام',
+    en: 'Admin Architecture · Sitemap, Flows, RBAC & Domain Specification',
+    ar: 'هندسة المدير · خريطة الموقع ومسارات المستخدم ومواصفات النظام',
   },
   heroTitle: {
     en: 'Product Blueprint for Construction & Site-Office Recruitment',

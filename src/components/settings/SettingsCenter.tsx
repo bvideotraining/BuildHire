@@ -315,7 +315,7 @@ export function SettingsCenter({
         title: lang === 'en' ? 'Admin login required' : 'يتطلب صلاحية المدير',
         message:
           lang === 'en'
-            ? `Sign in with ${ADMIN_BOOTSTRAP_EMAIL} in Phase 04 to persist changes to Firestore.`
+            ? `Sign in with ${ADMIN_BOOTSTRAP_EMAIL} in Account Sign-In to persist changes to Firestore.`
             : `سجّل الدخول بحساب المدير ${ADMIN_BOOTSTRAP_EMAIL} لحفظ التعديلات في قاعدة البيانات.`,
       });
       return false;
@@ -1081,8 +1081,8 @@ export function SettingsCenter({
                     {user?.email
                       ? `${user.email} (${user.emailVerified ? 'Verified' : 'Unverified'})`
                       : lang === 'en'
-                        ? 'Guest (Sign in via Phase 04 to test Google Popup)'
-                        : 'زائر (سجّل الدخول من المرحلة 04 لاختبار Google)'}
+                        ? 'Guest (Sign in via Account Sign-In to test Google Popup)'
+                        : 'زائر (سجّل الدخول من صفحة الحساب لاختبار Google)'}
                   </p>
                 </div>
               </CardContent>

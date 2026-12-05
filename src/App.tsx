@@ -42,6 +42,10 @@ import { resolveCmsMediaUrl } from './lib/cmsMediaPresets';
 import { Button } from './components/ui/button';
 import { EmptyState, Skeleton, ToastItem, ToastStack } from './components/ui/feedback-data';
 import { ErrorBoundary } from './components/ui/error-boundary';
+import {
+  subscribeCandidateInvitations,
+  subscribeMyMessageThreads,
+} from './lib/phase7Firestore';
 
 const SitemapSection = lazy(() =>
   import('./components/phase1/SitemapSection').then((m) => ({ default: m.SitemapSection }))
@@ -105,6 +109,11 @@ const CareerHubWorkspace = lazy(() =>
     default: m.CareerHubWorkspace,
   }))
 );
+const ResumeBankWorkspace = lazy(() =>
+  import('./components/resume-bank/ResumeBankWorkspace').then((m) => ({
+    default: m.ResumeBankWorkspace,
+  }))
+);
 const BlogPublicSection = lazy(() =>
   import('./components/cms/CmsPublicRenderer').then((m) => ({ default: m.BlogPublicSection }))
 );
@@ -118,6 +127,7 @@ type ActivePhase =
   | 'blog'
   | 'cms-page'
   | 'career-hub'
+  | 'resume-bank'
   | 'phase9'
   | 'phase8'
   | 'phase7'
@@ -139,6 +149,8 @@ function BuildHireShell() {
   const [selectedCmsSlug, setSelectedCmsSlug] = useState<string | null>(null);
   const [selectedHomeJobId, setSelectedHomeJobId] = useState<string | null>(null);
   const [careerInitialTab, setCareerInitialTab] = useState<CareerHubTab>('applications');
+  const [unreadThreadCount, setUnreadThreadCount] = useState(0);
+  const [pendingInviteCount, setPendingInviteCount] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const canSeeAdminOrEmployerMenu = Boolean(
@@ -155,7 +167,10 @@ function BuildHireShell() {
     if (!canSeeSeekerCareerHub && SEEKER_OR_ADMIN_MENU_TARGETS.has(activePhase)) {
       setActivePhase('home');
     }
-  }, [canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub, activePhase]);
+    if (!isAdmin && (activePhase === 'phase1' || activePhase === 'phase2' || activePhase === 'phase3')) {
+      setActivePhase('home');
+    }
+  }, [canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub, isAdmin, activePhase]);
 
   useEffect(() => {
     if (activePhase === 'settings') {
@@ -163,6 +178,39 @@ function BuildHireShell() {
       setActivePhase(canSeeAdminOrEmployerMenu ? 'phase9' : 'home');
     }
   }, [activePhase, canSeeAdminOrEmployerMenu]);
+
+  useEffect(() => {
+    if (!user?.uid || !user.emailVerified || !effectiveRole) {
+      setUnreadThreadCount(0);
+      setPendingInviteCount(0);
+      return;
+    }
+    const unsubThreads = subscribeMyMessageThreads(user.uid, effectiveRole, (threads) => {
+      let unread = 0;
+      for (const thread of threads) {
+        if (thread.employerUid === user.uid && (thread.employerUnreadCount ?? 0) > 0) {
+          unread += 1;
+        } else if (thread.candidateUid === user.uid && (thread.candidateUnreadCount ?? 0) > 0) {
+          unread += 1;
+        }
+      }
+      setUnreadThreadCount(unread);
+    });
+
+    let unsubInvites: (() => void) | null = null;
+    if (effectiveRole === 'JOB_SEEKER' || isAdmin) {
+      unsubInvites = subscribeCandidateInvitations(user.uid, (invites) => {
+        setPendingInviteCount(invites.filter((inv) => inv.status === 'PENDING').length);
+      });
+    } else {
+      setPendingInviteCount(0);
+    }
+
+    return () => {
+      unsubThreads();
+      unsubInvites?.();
+    };
+  }, [user?.uid, user?.emailVerified, effectiveRole, isAdmin]);
 
   useEffect(() => {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -286,12 +334,13 @@ function BuildHireShell() {
       target === 'phase4' ||
       (canSeeSeekerCareerHub && target === 'career-hub') ||
       (canSeeAdminOrEmployerMenu &&
-        (target === 'phase9' || target === 'phase7'))
+        (target === 'phase9' || target === 'phase7' || target === 'resume-bank')) ||
+      (isAdmin && (target === 'phase1' || target === 'phase2' || target === 'phase3'))
     ) {
       if (target === 'phase9') {
         setAdminInitialTab('users');
       }
-      setActivePhase(target);
+      setActivePhase(target as ActivePhase);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -364,6 +413,10 @@ function BuildHireShell() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    if (activePhase === 'resume-bank') {
+      scrollToSection('resume-bank-sheet');
+      return;
+    }
     if (activePhase === 'phase7') {
       scrollToSection(effectiveRole === 'JOB_SEEKER' ? 'messaging-center' : 'talent-directory');
       return;
@@ -397,9 +450,9 @@ function BuildHireShell() {
       });
       return;
     }
-    if (activePhase === 'phase1') {
+    if (activePhase === 'phase1' && isAdmin) {
       const lines = [
-        '# BuildHire — Phase 1 Product Plan',
+        '# BuildHire — Platform Architecture & Domain Specification',
         '',
         '## 1. Sitemap',
         ...SITEMAP_ROUTES.map(
@@ -431,7 +484,7 @@ function BuildHireShell() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'buildhire-phase-1-product-plan.md';
+      a.download = 'buildhire-architecture-spec.md';
       a.click();
       URL.revokeObjectURL(url);
       return;
@@ -492,6 +545,12 @@ function BuildHireShell() {
                     { href: '#career-saved', label: { en: 'Saved Jobs', ar: 'المحفوظة' } },
                     { href: '#career-alerts', label: { en: 'Job Alerts', ar: 'تنبيهات الوظائف' } },
                   ]
+              : activePhase === 'resume-bank' && canSeeAdminOrEmployerMenu
+                ? [
+                    { href: '#resume-bank-seekers', label: { en: 'Job Seeker Resumes', ar: 'سير الباحثين' } },
+                    { href: '#resume-bank-employers', label: { en: 'Employer Uploads', ar: 'مرفوعات الشركات' } },
+                    { href: '#resume-bank-sheet', label: { en: 'Extracted Sheet', ar: 'الجدول المستخرج' } },
+                  ]
               : activePhase === 'phase7' && canSeeAdminOrEmployerMenu
                 ? [
                     { href: '#talent-directory', label: { en: 'Talent Search', ar: 'البحث عن الكفاءات' } },
@@ -501,9 +560,21 @@ function BuildHireShell() {
                   ]
                 : activePhase === 'phase6'
                   ? [
-                      { href: '#resume-upload', label: { en: 'Upload & Parse CV', ar: 'رفع وتحليل السيرة' } },
-                      { href: '#ats-builder', label: { en: 'ATS Builder & Audit', ar: 'منشئ وفحص ATS' } },
-                      { href: '#cv-screening', label: { en: 'Employer Screening', ar: 'فرز المرشحين' } },
+                      ...(canSeeAdminOrEmployerMenu
+                        ? [
+                            { href: '#live-excel-extractor', label: { en: 'Live Excel (AI)', ar: 'جدول Excel (AI)' } },
+                            { href: '#cv-screening', label: { en: 'Employer Screening', ar: 'فرز المرشحين' } },
+                          ]
+                        : []),
+                      ...(effectiveRole !== 'EMPLOYER' || isAdmin
+                        ? [
+                            { href: '#resume-upload', label: { en: 'Upload & Parse CV', ar: 'رفع وتحليل السيرة' } },
+                            { href: '#ats-builder', label: { en: 'ATS Builder & Audit', ar: 'منشئ وفحص ATS' } },
+                          ]
+                        : []),
+                      ...(!canSeeAdminOrEmployerMenu
+                        ? [{ href: '#cv-screening', label: { en: 'Employer Screening', ar: 'فرز المرشحين' } }]
+                        : []),
                     ]
                   : activePhase === 'phase5'
                     ? [
@@ -601,6 +672,8 @@ function BuildHireShell() {
           <Award className="h-3.5 w-3.5" aria-hidden="true" />
         ) : activePhase === 'career-hub' ? (
           <Briefcase className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : activePhase === 'resume-bank' ? (
+          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
         ) : activePhase === 'phase7' ? (
           <Users className="h-3.5 w-3.5" aria-hidden="true" />
         ) : activePhase === 'phase6' ? (
@@ -641,6 +714,10 @@ function BuildHireShell() {
                       ? lang === 'en'
                         ? 'Browse Jobs'
                         : 'تصفح الوظائف'
+                      : activePhase === 'resume-bank'
+                        ? lang === 'en'
+                          ? 'Extracted Sheet'
+                          : 'الجدول المستخرج'
                       : activePhase === 'phase7'
                         ? effectiveRole === 'JOB_SEEKER'
                           ? lang === 'en'
@@ -781,6 +858,13 @@ function BuildHireShell() {
                     );
                   }
 
+                  const liveBadgeCount =
+                    tab.id === 'menu-career-hub' || tab.targetValue === 'career-hub'
+                      ? unreadThreadCount + pendingInviteCount
+                      : tab.id === 'menu-talent' || tab.targetValue === 'phase7'
+                        ? unreadThreadCount
+                        : 0;
+
                   return (
                     <button
                       key={tab.id}
@@ -797,13 +881,25 @@ function BuildHireShell() {
                           navigateTarget(tab.targetValue);
                         }
                       }}
-                      className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                         isSelected
                           ? 'bg-card text-foreground shadow-xs'
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      {lang === 'en' ? tab.labelEn : tab.labelAr}
+                      <span>{lang === 'en' ? tab.labelEn : tab.labelAr}</span>
+                      {liveBadgeCount > 0 && (
+                        <span
+                          aria-label={
+                            lang === 'en'
+                              ? `${liveBadgeCount} unread items`
+                              : `${liveBadgeCount} إشعارات غير مقروءة`
+                          }
+                          className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary-foreground tabular-nums"
+                        >
+                          {liveBadgeCount > 99 ? '99+' : liveBadgeCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -848,7 +944,8 @@ function BuildHireShell() {
               activePhase={
                 activePhase === 'blog' ||
                 activePhase === 'cms-page' ||
-                activePhase === 'career-hub'
+                activePhase === 'career-hub' ||
+                activePhase === 'resume-bank'
                   ? 'home'
                   : activePhase
               }
@@ -883,8 +980,8 @@ function BuildHireShell() {
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 09 · Admin Operations, Moderation, Settings & WordPress-Style CMS'
-                    : 'المرحلة 09 · لوحة تحكم المدير والمراجعة والإعدادات ونظام إدارة المحتوى المتكامل'}
+                    ? 'Admin Console · Operations, Moderation, Settings & Website CMS Studio'
+                    : 'لوحة تحكم المدير · العمليات والمراجعة والإعدادات ونظام إدارة المحتوى المتكامل'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -904,8 +1001,8 @@ function BuildHireShell() {
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 08 · CEFR English & Technical Assessments, Timed Sessions & Certificates'
-                    : 'المرحلة 08 · اختبارات اللغة الإنجليزية (CEFR) والمهارات الفنية والشهادات الموثقة'}
+                    ? 'Assessments · CEFR English & Technical Exams, Timed Sessions & Certificates'
+                    : 'الاختبارات · تقييم اللغة الإنجليزية (CEFR) والمهارات الفنية والشهادات الموثقة'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -942,12 +1039,33 @@ function BuildHireShell() {
                     : 'تابع مراحل التقديم خطوة بخطوة، واستجب لدعوات ورسائل أصحاب العمل، وأدر الوظائف المحفوظة، واشترك في تنبيهات بريدية مخصصة حسب التخصص والمدينة والراتب.'}
                 </p>
               </div>
+            ) : activePhase === 'resume-bank' && canSeeAdminOrEmployerMenu ? (
+              <div className="max-w-3xl space-y-4">
+                <p className="text-xs font-medium text-primary">
+                  {lang === 'en'
+                    ? 'Resume Bank · Job Seeker CVs, Employer Uploads, PDF Viewer & Google Sheets Extraction'
+                    : 'بنك السير الذاتية · سير الباحثين، مرفوعات أصحاب العمل، عارض PDF والاستخراج الذكي'}
+                </p>
+                <h1
+                  className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
+                  style={{ textWrap: 'balance' }}
+                >
+                  {lang === 'en'
+                    ? 'Shared Resume Bank & AI Data Extraction Sheet'
+                    : 'بنك السير الذاتية المشترك وجدول الاستخراج الذكي'}
+                </h1>
+                <p className="text-base leading-relaxed text-muted-foreground">
+                  {lang === 'en'
+                    ? 'Browse job seeker resumes alongside manually uploaded company CVs, preview or download any CV as PDF inside the built-in viewer, and extract structured candidate profiles with Claude Sonnet 5.5 (Medium) into a live Google Sheets table.'
+                    : 'تصفح السير الذاتية للباحثين عن عمل ومرفوعات الشركات في مكان واحد، استعرض وحمّل أي سيرة بصيغة PDF عبر العارض المدمج، واستخرج البيانات المصنفة إلى جدول تفاعلي مع إمكانية التصدير إلى Excel.'}
+                </p>
+              </div>
             ) : activePhase === 'phase7' && canSeeAdminOrEmployerMenu ? (
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 07 · Talent Search Directory, Direct Messaging & Hiring Pipeline'
-                    : 'المرحلة 07 · البحث عن الكفاءات والمراسلات المباشرة ومراحل التوظيف'}
+                    ? 'Talent & Pipeline · Candidate Search, Direct Messaging & Hiring Stages'
+                    : 'المواهب والتوظيف · البحث عن الكفاءات والمراسلات المباشرة ومراحل التوظيف'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -967,8 +1085,8 @@ function BuildHireShell() {
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 06 · Resume Upload/Parsing, Resume Builder + ATS Checker & CV Screening'
-                    : 'المرحلة 06 · رفع وتحليل السيرة الذاتية، منشئ وفاحص ATS وفرز المرشحين'}
+                    ? 'Resume Studio · Upload/Parsing, Resume Builder + ATS Checker & CV Screening'
+                    : 'استوديو السيرة الذاتية · رفع وتحليل السيرة الذاتية، منشئ وفاحص ATS وفرز المرشحين'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -980,16 +1098,16 @@ function BuildHireShell() {
                 </h1>
                 <p className="text-base leading-relaxed text-muted-foreground">
                   {lang === 'en'
-                    ? 'Upload PDF/DOCX CVs for magic-byte verification and Gemini AI JSON extraction, sync skills to your profile, score ATS readiness against construction & site-office roles, and run employer CV match screening.'
-                    : 'ارفع ملفات PDF أو DOCX لفحص الأمان واستخراج البيانات إلى JSON عبر Gemini، وقم بمطابقة الكلمات المفتاحية والشهادات وفرز المرشحين.'}
+                    ? 'Upload PDF/DOCX CVs for magic-byte verification, binary archival, and Gemini AI JSON extraction, sync skills to your profile, score ATS readiness against construction & site-office roles, and run employer CV match screening.'
+                    : 'ارفع ملفات PDF أو DOCX لفحص الأمان وحفظ النسخة الأصلية واستخراج البيانات إلى JSON عبر Gemini، وقم بمطابقة الكلمات المفتاحية والشهادات وفرز المرشحين.'}
                 </p>
               </div>
             ) : activePhase === 'phase5' ? (
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 05 · Job Feed, Search Filters, Applications & Social Sharing'
-                    : 'المرحلة 05 · قائمة الوظائف والبحث والتقديم والمشاركة الاجتماعية'}
+                    ? 'Jobs Marketplace · Search Filters, Applications, Employer Console & Social Sharing'
+                    : 'سوق الوظائف · قائمة الوظائف والبحث والتقديم وإدارة أصحاب العمل والمشاركة'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -1001,16 +1119,16 @@ function BuildHireShell() {
                 </h1>
                 <p className="text-base leading-relaxed text-muted-foreground">
                   {lang === 'en'
-                    ? 'Browse, filter, and paginate live postings across trades, engineering, HSE, HR, accounting, procurement, and office support, submit applications with UTM attribution, and export 1080×1080 or 1080×1920 social story cards.'
-                    : 'تصفح وابحث في الوظائف الميدانية والهندسية والإدارية والمحاسبية، قدّم طلبات التوظيف، وأنشئ بطاقات مشاركة اجتماعية مزودة برمز QR وتتبع UTM.'}
+                    ? 'Browse, filter, and paginate live postings across trades, engineering, HSE, HR, accounting, procurement, and office support, submit applications with saved CV attachments and UTM attribution, and export 1080×1080 or 1080×1920 social story cards.'
+                    : 'تصفح وابحث في الوظائف الميدانية والهندسية والإدارية والمحاسبية، قدّم طلبات التوظيف مع إرفاق السيرة الذاتية، وأنشئ بطاقات مشاركة اجتماعية مزودة برمز QR وتتبع UTM.'}
                 </p>
               </div>
             ) : activePhase === 'phase4' ? (
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 04 · Firebase Authentication, Protected Routes & Role Onboarding'
-                    : 'المرحلة 04 · المصادقة وحماية المسارات ومعالجات إعداد الحساب'}
+                    ? 'Account & Onboarding · Firebase Authentication, Verification & Role Profiles'
+                    : 'الحساب وإعداد الملف · المصادقة والتحقق وإعداد حساب الباحث عن عمل وصاحب العمل'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -1022,16 +1140,16 @@ function BuildHireShell() {
                 </h1>
                 <p className="text-base leading-relaxed text-muted-foreground">
                   {lang === 'en'
-                    ? 'Separate registration, email verification, password reset, Google Sign-In, and <ProtectedRoute /> wrappers for Job Seekers (field, engineering, HR, accounting, procurement, admin/office support) and Employers.'
-                    : 'تسجيل منفصل، تفعيل البريد الإلكتروني، استعادة كلمة المرور، الدخول عبر Google، وحماية المسارات للباحثين عن عمل وأصحاب العمل مع حفظ مباشر في Firestore.'}
+                    ? 'Separate registration, email verification, password reset, Google Sign-In, and protected onboarding workflows for Job Seekers (field, engineering, HR, accounting, procurement, admin/office support) and Employers.'
+                    : 'تسجيل منفصل، تفعيل البريد الإلكتروني، استعادة كلمة المرور، الدخول عبر Google، ومعالجات إعداد الحساب للباحثين عن عمل وأصحاب العمل مع حفظ مباشر في Firestore.'}
                 </p>
               </div>
-            ) : activePhase === 'phase3' ? (
+            ) : activePhase === 'phase3' && isAdmin ? (
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 03 · Database Schema, Migrations & Seed Data'
-                    : 'المرحلة 03 · مخطط قاعدة البيانات والترحيلات والبيانات التجريبية'}
+                    ? 'Admin Architecture · Database Schema, Migrations & Seed Data'
+                    : 'هندسة المدير · مخطط قاعدة البيانات والترحيلات والبيانات الأساسية'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -1047,12 +1165,12 @@ function BuildHireShell() {
                     : 'يشمل جميع الأدوار والتخصصات الميدانية والإدارية والمحاسبية والمشتريات، والحذف المنطقي، وفهارس GIN، وقواعد الأمان.'}
                 </p>
               </div>
-            ) : activePhase === 'phase2' ? (
+            ) : activePhase === 'phase2' && isAdmin ? (
               <div className="max-w-3xl space-y-4">
                 <p className="text-xs font-medium text-primary">
                   {lang === 'en'
-                    ? 'Phase 02 · Design System, shadcn/ui Variants & LTR/RTL Grids'
-                    : 'المرحلة 02 · نظام التصميم ومكونات shadcn/ui والشبكات ثنائية الاتجاه'}
+                    ? 'Admin Design Tokens · UI Component System & LTR/RTL Grids'
+                    : 'رموز التصميم · مكتبة المكونات والشبكات ثنائية الاتجاه'}
                 </p>
                 <h1
                   className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl"
@@ -1064,11 +1182,11 @@ function BuildHireShell() {
                 </h1>
                 <p className="text-base leading-relaxed text-muted-foreground">
                   {lang === 'en'
-                    ? 'Slate & Safety-Orange tokens, bilingual EN/AR typography, accessible shadcn/ui-style primitives, and logical LTR/RTL grid layouts with live key page mockups.'
+                    ? 'Slate & Safety-Orange tokens, bilingual EN/AR typography, accessible UI primitives, and logical LTR/RTL grid layouts with live key page mockups.'
                     : 'رموز الإردواز والبرتقالي الهندسي، خطوط عربية وإنجليزية متناسقة، مكتبة مكونات تفاعلية، وشبكات تخطيط تدعم LTR و RTL مع نماذج الصفحات الرئيسية.'}
                 </p>
               </div>
-            ) : (
+            ) : activePhase === 'phase1' && isAdmin ? (
               <>
                 <div className="max-w-3xl space-y-4">
                   <p className="text-xs font-medium text-primary">{UI_COPY.phaseKicker[lang]}</p>
@@ -1096,7 +1214,7 @@ function BuildHireShell() {
                   ))}
                 </div>
               </>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -1197,6 +1315,15 @@ function BuildHireShell() {
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
                 />
+              ) : activePhase === 'resume-bank' && canSeeAdminOrEmployerMenu ? (
+                <ResumeBankWorkspace
+                  lang={lang}
+                  onPushToast={pushToast}
+                  onJumpToAuth={() => {
+                    setActivePhase('phase4');
+                    setTimeout(() => scrollToSection('auth-panel'), 60);
+                  }}
+                />
               ) : activePhase === 'phase7' && canSeeAdminOrEmployerMenu ? (
                 <Phase7TalentWorkspace
                   lang={lang}
@@ -1245,22 +1372,22 @@ function BuildHireShell() {
                     onScrollToAuth={() => scrollToSection('auth-panel')}
                   />
                 </>
-              ) : activePhase === 'phase3' ? (
+              ) : activePhase === 'phase3' && isAdmin ? (
                 <DatabaseExplorer lang={lang} onPushToast={pushToast} />
-              ) : activePhase === 'phase2' ? (
+              ) : activePhase === 'phase2' && isAdmin ? (
                 <>
                   <TokensShowcase lang={lang} />
                   <ComponentsShowcase lang={lang} onPushToast={pushToast} />
                   <LayoutGridsAndMockups lang={lang} />
                 </>
-              ) : (
+              ) : activePhase === 'phase1' && isAdmin ? (
                 <>
                   <SitemapSection lang={lang} />
                   <UserFlowsSection lang={lang} />
                   <PermissionMatrixSection lang={lang} />
                   <ErModelSection lang={lang} />
                 </>
-              )}
+              ) : null}
             </Suspense>
           </div>
         )}

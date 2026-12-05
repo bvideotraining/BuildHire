@@ -350,10 +350,30 @@ export function buildSocialShareUrls(params: {
   };
 }
 
-export const ADMIN_OR_EMPLOYER_MENU_TARGETS = new Set(['phase7', 'phase9', 'settings']);
-const ADMIN_OR_EMPLOYER_MENU_IDS = new Set(['menu-talent', 'menu-admin', 'menu-settings']);
+export const ADMIN_OR_EMPLOYER_MENU_TARGETS = new Set([
+  'resume-bank',
+  'phase7',
+  'phase9',
+  'settings',
+]);
+const ADMIN_OR_EMPLOYER_MENU_IDS = new Set([
+  'menu-resume-bank',
+  'menu-talent',
+  'menu-admin',
+  'menu-settings',
+]);
 export const SEEKER_OR_ADMIN_MENU_TARGETS = new Set(['career-hub']);
 const SEEKER_OR_ADMIN_MENU_IDS = new Set(['menu-career-hub']);
+
+const RESUME_BANK_DEFAULT_MENU_ITEM: SiteMenuItem = {
+  id: 'menu-resume-bank',
+  labelEn: 'Resume Bank',
+  labelAr: 'بنك السير',
+  targetType: 'PHASE',
+  targetValue: 'resume-bank',
+  visible: true,
+  order: 5,
+};
 
 const CAREER_HUB_DEFAULT_MENU_ITEM: SiteMenuItem = {
   id: 'menu-career-hub',
@@ -362,7 +382,7 @@ const CAREER_HUB_DEFAULT_MENU_ITEM: SiteMenuItem = {
   targetType: 'PHASE',
   targetValue: 'career-hub',
   visible: true,
-  order: 5,
+  order: 6,
 };
 
 export function canAccessMenuItem(
@@ -416,6 +436,19 @@ export function mergeMenuItemsWithShowInMenuPages(
     );
     const insertIdx = resumesIdx >= 0 ? resumesIdx + 1 : sorted.length;
     sorted.splice(insertIdx, 0, { ...CAREER_HUB_DEFAULT_MENU_ITEM });
+  }
+
+  const hasResumeBank = sorted.some(
+    (m) =>
+      m.id === 'menu-resume-bank' ||
+      (m.targetType === 'PHASE' && m.targetValue === 'resume-bank')
+  );
+  if (!hasResumeBank) {
+    const resumesIdx = sorted.findIndex(
+      (m) => m.id === 'menu-resumes' || (m.targetType === 'PHASE' && m.targetValue === 'phase6')
+    );
+    const insertIdx = resumesIdx >= 0 ? resumesIdx + 1 : sorted.length;
+    sorted.splice(insertIdx, 0, { ...RESUME_BANK_DEFAULT_MENU_ITEM });
   }
 
   const existingCmsSlugs = new Set(
@@ -673,12 +706,13 @@ export const DEFAULT_MENU_ITEMS: SiteMenuItem[] = [
   { id: 'menu-auth', labelEn: 'Auth & Onboarding', labelAr: 'المصادقة وإعداد الحساب', targetType: 'PHASE', targetValue: 'phase4', visible: true, order: 2 },
   { id: 'menu-jobs', labelEn: 'Jobs & Sharing', labelAr: 'الوظائف والمشاركة', targetType: 'PHASE', targetValue: 'phase5', visible: true, order: 3 },
   { id: 'menu-resumes', labelEn: 'Resumes & Ats', labelAr: 'السير وATS', targetType: 'PHASE', targetValue: 'phase6', visible: true, order: 4 },
-  { id: 'menu-career-hub', labelEn: 'Career Hub', labelAr: 'مركزي الوظيفي', targetType: 'PHASE', targetValue: 'career-hub', visible: true, order: 5 },
-  { id: 'menu-talent', labelEn: 'Talent & Pipeline', labelAr: 'الكفاءات والتوظيف', targetType: 'PHASE', targetValue: 'phase7', visible: true, order: 6 },
-  { id: 'menu-assessments', labelEn: 'Assessments', labelAr: 'الاختبارات', targetType: 'PHASE', targetValue: 'phase8', visible: true, order: 7 },
-  { id: 'menu-blog', labelEn: 'Blog', labelAr: 'المدونة', targetType: 'BLOG', targetValue: 'blog', visible: true, order: 8 },
-  { id: 'menu-admin', labelEn: 'Admin & CMS', labelAr: 'الإدارة والمحتوى', targetType: 'PHASE', targetValue: 'phase9', visible: true, order: 9 },
-  { id: 'menu-egypt-contractors', labelEn: 'Egypt Mega-Projects', labelAr: 'مشاريع مصر الكبرى', targetType: 'CMS_PAGE', targetValue: 'egypt-contractors', visible: true, order: 10 },
+  { id: 'menu-resume-bank', labelEn: 'Resume Bank', labelAr: 'بنك السير', targetType: 'PHASE', targetValue: 'resume-bank', visible: true, order: 5 },
+  { id: 'menu-career-hub', labelEn: 'Career Hub', labelAr: 'مركزي الوظيفي', targetType: 'PHASE', targetValue: 'career-hub', visible: true, order: 6 },
+  { id: 'menu-talent', labelEn: 'Talent & Pipeline', labelAr: 'الكفاءات والتوظيف', targetType: 'PHASE', targetValue: 'phase7', visible: true, order: 7 },
+  { id: 'menu-assessments', labelEn: 'Assessments', labelAr: 'الاختبارات', targetType: 'PHASE', targetValue: 'phase8', visible: true, order: 8 },
+  { id: 'menu-blog', labelEn: 'Blog', labelAr: 'المدونة', targetType: 'BLOG', targetValue: 'blog', visible: true, order: 9 },
+  { id: 'menu-admin', labelEn: 'Admin & CMS', labelAr: 'الإدارة والمحتوى', targetType: 'PHASE', targetValue: 'phase9', visible: true, order: 10 },
+  { id: 'menu-egypt-contractors', labelEn: 'Egypt Mega-Projects', labelAr: 'مشاريع مصر الكبرى', targetType: 'CMS_PAGE', targetValue: 'egypt-contractors', visible: true, order: 11 },
 ];
 
 export const DEFAULT_MENUS: SiteMenusConfig = {

@@ -3,6 +3,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -10,6 +12,7 @@ import {
   updateDoc,
   where,
   type Timestamp,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { SEED_TALENT } from '../db/seedTalent';
 import {
@@ -92,6 +95,8 @@ export interface MessageThreadDoc {
   jobTitle: string;
   lastMessagePreview: string;
   lastSenderUid: string;
+  employerUnreadCount?: number;
+  candidateUnreadCount?: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -292,6 +297,46 @@ export async function fetchCandidateInvitations(candidateUid: string): Promise<J
   }
 }
 
+export function subscribeEmployerInvitations(
+  employerUid: string,
+  onData: (invitations: JobInvitationDoc[]) => void
+): Unsubscribe {
+  const path = `jobInvitations?employerUid=${employerUid}`;
+  const q = query(collection(db, 'jobInvitations'), where('employerUid', '==', employerUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as JobInvitationDoc), id: d.id }))
+        .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeCandidateInvitations(
+  candidateUid: string,
+  onData: (invitations: JobInvitationDoc[]) => void
+): Unsubscribe {
+  const path = `jobInvitations?candidateUid=${candidateUid}`;
+  const q = query(collection(db, 'jobInvitations'), where('candidateUid', '==', candidateUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as JobInvitationDoc), id: d.id }))
+        .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export async function respondToInvitation(
   invitationId: string,
   status: 'ACCEPTED' | 'DECLINED'
@@ -328,23 +373,28 @@ export async function createOrOpenMessageThread(params: {
   const cleanCompany = params.companyName.trim().slice(0, 140);
   const cleanJobTitle = params.jobTitle.trim().slice(0, 180);
   const cleanInitial = (params.initialBody || '').trim().slice(0, 1500);
+  const cleanEmployerUid = sanitizeId(params.employerUid);
+  const cleanCandidateUid = sanitizeId(params.candidateUid);
 
   try {
     const ref = doc(db, 'messageThreads', threadId);
     const existing = await getDoc(ref);
 
     if (!existing.exists()) {
+      const actorIsEmployer = params.actorUid === cleanEmployerUid;
       const threadPayload: Omit<MessageThreadDoc, 'createdAt' | 'updatedAt'> = {
         id: threadId,
-        employerUid: sanitizeId(params.employerUid),
+        employerUid: cleanEmployerUid,
         employerName: (params.employerName.trim() || 'BuildHire Employer').slice(0, 120),
         companyName: cleanCompany.length >= 2 ? cleanCompany : 'BuildHire Partner',
-        candidateUid: sanitizeId(params.candidateUid),
+        candidateUid: cleanCandidateUid,
         candidateName: (params.candidateName.trim() || 'Candidate').slice(0, 120),
         jobId: sanitizeId(params.jobId),
         jobTitle: cleanJobTitle.length >= 2 ? cleanJobTitle : 'Open Construction Role',
         lastMessagePreview: (cleanInitial || 'Started recruitment conversation').slice(0, 240),
         lastSenderUid: params.actorUid,
+        employerUnreadCount: cleanInitial && !actorIsEmployer ? 1 : 0,
+        candidateUnreadCount: cleanInitial && actorIsEmployer ? 1 : 0,
       };
 
       await setDoc(ref, {
@@ -367,6 +417,7 @@ export async function createOrOpenMessageThread(params: {
       return threadPayload;
     }
 
+    const existingThread = { ...(existing.data() as MessageThreadDoc), id: existing.id };
     if (cleanInitial) {
       await sendThreadMessage({
         threadId,
@@ -374,10 +425,11 @@ export async function createOrOpenMessageThread(params: {
         senderName: params.actorName,
         senderRole: params.actorRole,
         body: cleanInitial,
+        thread: existingThread,
       });
     }
 
-    return { ...(existing.data() as MessageThreadDoc), id: existing.id };
+    return existingThread;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -415,6 +467,73 @@ export async function fetchMyMessageThreads(
   }
 }
 
+export function subscribeMyMessageThreads(
+  uid: string,
+  role: PrimaryRole | null,
+  onData: (threads: MessageThreadDoc[]) => void
+): Unsubscribe {
+  const path = 'messageThreads';
+  const empMap = new Map<string, MessageThreadDoc>();
+  const candMap = new Map<string, MessageThreadDoc>();
+  const unsubs: Unsubscribe[] = [];
+
+  const emitMerged = () => {
+    const merged = new Map<string, MessageThreadDoc>();
+    empMap.forEach((v, k) => merged.set(k, v));
+    candMap.forEach((v, k) => merged.set(k, v));
+    const sorted = Array.from(merged.values()).sort(
+      (a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0)
+    );
+    onData(sorted);
+  };
+
+  if (role === 'EMPLOYER' || role === 'ADMIN') {
+    const empQ = query(collection(db, 'messageThreads'), where('employerUid', '==', uid));
+    unsubs.push(
+      onSnapshot(
+        empQ,
+        (snap) => {
+          empMap.clear();
+          snap.docs.forEach((d) =>
+            empMap.set(d.id, { ...(d.data() as MessageThreadDoc), id: d.id })
+          );
+          emitMerged();
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+        }
+      )
+    );
+  }
+
+  if (role === 'JOB_SEEKER' || role === 'ADMIN') {
+    const candQ = query(collection(db, 'messageThreads'), where('candidateUid', '==', uid));
+    unsubs.push(
+      onSnapshot(
+        candQ,
+        (snap) => {
+          candMap.clear();
+          snap.docs.forEach((d) =>
+            candMap.set(d.id, { ...(d.data() as MessageThreadDoc), id: d.id })
+          );
+          emitMerged();
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+        }
+      )
+    );
+  }
+
+  if (unsubs.length === 0) {
+    onData([]);
+  }
+
+  return () => {
+    unsubs.forEach((fn) => fn());
+  };
+}
+
 export async function fetchThreadMessages(threadId: string): Promise<ThreadMessageDoc[]> {
   const path = `messageThreads/${threadId}/messages`;
   try {
@@ -427,6 +546,40 @@ export async function fetchThreadMessages(threadId: string): Promise<ThreadMessa
   }
 }
 
+export function subscribeThreadMessages(
+  threadId: string,
+  onData: (messages: ThreadMessageDoc[]) => void
+): Unsubscribe {
+  const path = `messageThreads/${threadId}/messages`;
+  const q = query(
+    collection(db, 'messageThreads', threadId, 'messages'),
+    orderBy('createdAt', 'asc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ ...(d.data() as ThreadMessageDoc), id: d.id })));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function markThreadAsRead(
+  threadId: string,
+  readerRole: 'EMPLOYER' | 'CANDIDATE'
+): Promise<void> {
+  const path = `messageThreads/${threadId}`;
+  try {
+    await updateDoc(doc(db, 'messageThreads', threadId), {
+      [readerRole === 'EMPLOYER' ? 'employerUnreadCount' : 'candidateUnreadCount']: 0,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function sendThreadMessage(params: {
   threadId: string;
   senderUid: string;
@@ -434,6 +587,7 @@ export async function sendThreadMessage(params: {
   senderRole: PrimaryRole;
   body: string;
   skipThreadPreviewUpdate?: boolean;
+  thread?: Pick<MessageThreadDoc, 'employerUid' | 'candidateUid'>;
 }): Promise<ThreadMessageDoc> {
   const messageId = sanitizeId(
     `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
@@ -460,9 +614,23 @@ export async function sendThreadMessage(params: {
     });
 
     if (!params.skipThreadPreviewUpdate) {
+      let threadMeta = params.thread;
+      if (!threadMeta) {
+        const snap = await getDoc(doc(db, 'messageThreads', params.threadId));
+        if (snap.exists()) {
+          threadMeta = snap.data() as MessageThreadDoc;
+        }
+      }
+
+      const senderIsEmployer =
+        threadMeta ? params.senderUid === threadMeta.employerUid : params.senderRole === 'EMPLOYER';
+
       await updateDoc(doc(db, 'messageThreads', params.threadId), {
         lastMessagePreview: cleanBody.slice(0, 240),
         lastSenderUid: params.senderUid,
+        ...(senderIsEmployer
+          ? { employerUnreadCount: 0, candidateUnreadCount: increment(1) }
+          : { candidateUnreadCount: 0, employerUnreadCount: increment(1) }),
         updatedAt: serverTimestamp(),
       });
     }

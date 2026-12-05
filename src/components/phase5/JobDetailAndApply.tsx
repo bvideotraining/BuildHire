@@ -25,9 +25,10 @@ import {
   type JobApplicationDoc,
   type JobDoc,
 } from '../../lib/jobsFirestore';
+import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
-import { Input, Label, Textarea } from '../ui/form-controls';
+import { Input, Label, Select, Textarea } from '../ui/form-controls';
 import type { ToastItem } from '../ui/feedback-data';
 import { SocialShareStudio } from './SocialShareStudio';
 
@@ -71,6 +72,8 @@ export function JobDetailAndApply({
   const [coverNote, setCoverNote] = useState('');
   const [expectedSalary, setExpectedSalary] = useState('');
   const [screeningAnswer, setScreeningAnswer] = useState('');
+  const [savedResumes, setSavedResumes] = useState<ResumeVersionDoc[]>([]);
+  const [selectedResumeId, setSelectedResumeId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
 
@@ -156,6 +159,33 @@ export function JobDetailAndApply({
     }
   }, [job]);
 
+  useEffect(() => {
+    if (!user?.uid || !user.emailVerified) {
+      setSavedResumes([]);
+      setSelectedResumeId('');
+      return;
+    }
+    let active = true;
+    fetchMyResumes(user.uid)
+      .then((list) => {
+        if (!active) return;
+        setSavedResumes(list);
+        const primary = list.find((r) => r.isPrimary) ?? list[0];
+        if (primary) {
+          setSelectedResumeId((prev) => (prev && list.some((r) => r.id === prev) ? prev : primary.id));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, user?.emailVerified]);
+
+  const selectedResume = useMemo(
+    () => savedResumes.find((r) => r.id === selectedResumeId) ?? null,
+    [savedResumes, selectedResumeId]
+  );
+
   const categoryLabel = useMemo(() => {
     if (!job) return '';
     return getDropdownOptionLabel(dropdowns.categories, job.categorySlug, lang);
@@ -169,8 +199,8 @@ export function JobDetailAndApply({
     if (!user || !user.emailVerified) {
       setApplyError(
         lang === 'en'
-          ? 'Sign in with a verified account in Phase 04 before submitting an application.'
-          : 'سجّل الدخول بحساب مؤكد البريد في المرحلة 04 قبل التقديم.'
+          ? 'Sign in with a verified account in Account & Onboarding before submitting an application.'
+          : 'سجّل الدخول بحساب مؤكد البريد في صفحة الحساب قبل التقديم.'
       );
       return;
     }
@@ -218,6 +248,15 @@ export function JobDetailAndApply({
         expectedSalary: Number(expectedSalary) || job.salaryMin,
         screeningAnswer,
         utmSource: detectedUtmSource,
+        ...(selectedResume
+          ? {
+              resumeId: selectedResume.id,
+              resumeFileName: selectedResume.fileName,
+              hasStoredFile:
+                selectedResume.binaryStorageMode === 'firestore-chunks' &&
+                (selectedResume.binaryChunkCount ?? 0) > 0,
+            }
+          : {}),
       });
 
       onApplicationSubmitted(created);
@@ -488,6 +527,36 @@ export function JobDetailAndApply({
                     />
                   </div>
                 </div>
+
+                {savedResumes.length > 0 && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="app-resume">
+                      {lang === 'en' ? 'Attach Saved CV' : 'إرفاق سيرة ذاتية محفوظة'}
+                    </Label>
+                    <Select
+                      id="app-resume"
+                      value={selectedResumeId}
+                      onChange={(e) => setSelectedResumeId(e.target.value)}
+                    >
+                      <option value="">
+                        {lang === 'en'
+                          ? '-- Apply with profile summary only --'
+                          : '-- التقديم بملخص الحساب فقط --'}
+                      </option>
+                      {savedResumes.map((cv) => (
+                        <option key={cv.id} value={cv.id}>
+                          {cv.versionName} ({cv.fileName}
+                          {cv.binaryStorageMode === 'firestore-chunks' && (cv.binaryChunkCount ?? 0) > 0
+                            ? lang === 'en'
+                              ? ' · Original File Stored'
+                              : ' · ملف أصلي محفوظ'
+                            : ''}
+                          )
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <Label htmlFor="app-cover">

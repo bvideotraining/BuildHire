@@ -228,6 +228,9 @@
         "expectedSalary": { "type": "number" },
         "screeningAnswer": { "type": "string", "maxLength": 400 },
         "utmSource": { "type": "string", "maxLength": 60 },
+        "resumeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resumeFileName": { "type": "string", "maxLength": 180 },
+        "hasStoredFile": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": ["SUBMITTED", "UNDER_REVIEW", "SHORTLISTED", "INTERVIEW", "REJECTED", "HIRED"]
@@ -396,6 +399,10 @@
         "educationText": { "type": "string", "maxLength": 1500 },
         "atsScore": { "type": "number" },
         "templateId": { "type": "string", "maxLength": 40 },
+        "binaryStorageMode": { "type": "string", "enum": ["firestore-chunks", "firebase-storage", "none"] },
+        "binaryChunkCount": { "type": "integer", "minimum": 0, "maximum": 64 },
+        "fileSha256": { "type": "string", "maxLength": 128 },
+        "sharedWithUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -423,6 +430,56 @@
         "atsScore",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "BinaryChunk": {
+      "title": "BinaryChunk",
+      "description": "Base64-encoded binary file chunk stored under a resume or media asset.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chunkIndex": { "type": "integer", "minimum": 0, "maximum": 63 },
+        "totalChunks": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "data": { "type": "string", "minLength": 1, "maxLength": 800000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "parentId",
+        "ownerUid",
+        "chunkIndex",
+        "totalChunks",
+        "data",
+        "createdAt"
+      ]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Uploaded binary image asset metadata paired with chunked binary storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "fileSizeBytes": { "type": "integer", "minimum": 1, "maximum": 5242880 },
+        "fileSha256": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "binaryChunkCount": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "fileSha256",
+        "binaryChunkCount",
+        "visibility",
+        "createdAt"
       ]
     },
     "CvScreeningReport": {
@@ -506,6 +563,8 @@
         "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
         "lastMessagePreview": { "type": "string", "maxLength": 240 },
         "lastSenderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerUnreadCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "candidateUnreadCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1085,6 +1144,130 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "grantedByUid", "updatedAt"]
+    },
+    "EmployerResume": {
+      "title": "EmployerResume",
+      "description": "Manually uploaded CV in the shared Employer & Admin Resume Bank with chunked binary storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 140 },
+        "candidateNameHint": { "type": "string", "maxLength": 140 },
+        "fileName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "fileSizeBytes": { "type": "integer", "minimum": 1, "maximum": 5242880 },
+        "fileSha256": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "binaryStorageMode": { "type": "string", "enum": ["firestore-chunks", "firebase-storage", "none"] },
+        "binaryChunkCount": { "type": "integer", "minimum": 0, "maximum": 64 },
+        "virusScanStatus": { "type": "string", "enum": ["CLEAN", "PENDING"] },
+        "extractedPreviewText": { "type": "string", "maxLength": 12000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "jobTitle": { "type": "string", "maxLength": 160 },
+        "dateOfBirth": { "type": "string", "maxLength": 40 },
+        "age": { "type": "string", "maxLength": 40 },
+        "ageYears": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "area": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "enum": ["", "Out of Cairo", "Cairo", "Giza"] },
+        "educationMajor": { "type": "string", "maxLength": 200 },
+        "experiences": { "type": "array" },
+        "englishLevel": { "type": "string", "enum": ["", "Basic", "Good", "Very Good", "Fluent", "Native"] },
+        "softwareSkills": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "uploadedByUid",
+        "uploadedByName",
+        "companyName",
+        "candidateNameHint",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "fileSha256",
+        "binaryStorageMode",
+        "binaryChunkCount",
+        "virusScanStatus",
+        "extractedPreviewText",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResumeBankExtraction": {
+      "title": "ResumeBankExtraction",
+      "description": "Google Sheets-style structured resume extraction row saved persistently for verified employers and admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceSection": { "type": "string", "enum": ["SEEKER_RESUMES", "EMPLOYER_UPLOADS"] },
+        "sourceResumeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceFileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "applicantName": { "type": "string", "maxLength": 160 },
+        "dateOfBirth": { "type": "string", "maxLength": 40 },
+        "age": { "type": "string", "maxLength": 40 },
+        "phoneNo": { "type": "string", "maxLength": 60 },
+        "addressArea": { "type": "string", "maxLength": 160 },
+        "addressCity": { "type": "string", "maxLength": 120 },
+        "educationDegree": { "type": "string", "maxLength": 240 },
+        "universityName": { "type": "string", "maxLength": 240 },
+        "major": { "type": "string", "maxLength": 240 },
+        "graduationYear": { "type": "string", "maxLength": 40 },
+        "courses": { "type": "string", "maxLength": 2000 },
+        "skillsLanguage": { "type": "string", "maxLength": 800 },
+        "skillsSoft": { "type": "string", "maxLength": 1200 },
+        "skillsSoftware": { "type": "string", "maxLength": 1200 },
+        "skillsTechnical": { "type": "string", "maxLength": 1200 },
+        "totalYearsExperience": { "type": "string", "maxLength": 40 },
+        "latestJobTitle": { "type": "string", "maxLength": 180 },
+        "companyName": { "type": "string", "maxLength": 180 },
+        "startEndMonthYear": { "type": "string", "maxLength": 80 },
+        "duties": { "type": "string", "maxLength": 4000 },
+        "achievements": { "type": "string", "maxLength": 4000 },
+        "aiProvider": { "type": "string", "enum": ["claude", "gemini", "manual"] },
+        "aiModel": { "type": "string", "maxLength": 80 },
+        "aiEffort": { "type": "string", "maxLength": 30 },
+        "extractedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sourceSection",
+        "sourceResumeId",
+        "sourceFileName",
+        "applicantName",
+        "dateOfBirth",
+        "age",
+        "phoneNo",
+        "addressArea",
+        "addressCity",
+        "educationDegree",
+        "universityName",
+        "major",
+        "graduationYear",
+        "courses",
+        "skillsLanguage",
+        "skillsSoft",
+        "skillsSoftware",
+        "skillsTechnical",
+        "totalYearsExperience",
+        "latestJobTitle",
+        "companyName",
+        "startEndMonthYear",
+        "duties",
+        "achievements",
+        "aiProvider",
+        "aiModel",
+        "aiEffort",
+        "extractedByUid",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1142,7 +1325,19 @@
     },
     "/resumes/{resumeId}": {
       "schema": { "$ref": "#/entities/ResumeVersion" },
-      "description": "Owner-restricted resume versions, parsed CV profiles, and ATS scores."
+      "description": "Job seeker resume versions readable by owner, verified employers, and admins."
+    },
+    "/resumes/{resumeId}/fileChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BinaryChunk" },
+      "description": "Chunked original binary CV file fragments readable by owner, verified employers, or admins."
+    },
+    "/mediaAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Uploaded binary image asset metadata."
+    },
+    "/mediaAssets/{assetId}/fileChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BinaryChunk" },
+      "description": "Chunked binary media fragments guarded by parent asset visibility or ownership."
     },
     "/screeningReports/{reportId}": {
       "schema": { "$ref": "#/entities/CvScreeningReport" },
@@ -1223,6 +1418,18 @@
     "/interviewMonitors/{monitorId}": {
       "schema": { "$ref": "#/entities/InterviewMonitor" },
       "description": "Post-screening interview monitoring records scoped to job owner employer or admin."
+    },
+    "/employerResumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/EmployerResume" },
+      "description": "Manually uploaded CV records shared across verified employers and admins in Resume Bank."
+    },
+    "/employerResumes/{resumeId}/fileChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BinaryChunk" },
+      "description": "Chunked binary CV fragments under employer manual uploads guarded by verified employer/admin role and parent existence."
+    },
+    "/resumeBankExtractions/{rowId}": {
+      "schema": { "$ref": "#/entities/ResumeBankExtraction" },
+      "description": "Persistent Google Sheets-style structured resume extraction rows shared across verified employers and admins."
     }
   }
 }

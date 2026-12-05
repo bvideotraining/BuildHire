@@ -271,7 +271,7 @@ export function JobFeed({
         title: lang === 'en' ? 'Sign in required' : 'يلزم تسجيل الدخول',
         message:
           lang === 'en'
-            ? 'Verify your account in Phase 04 to save searches and email alerts.'
+            ? 'Verify your account in Account & Onboarding to save searches and email alerts.'
             : 'قم بتأكيد حسابك لحفظ عمليات البحث والتنبيهات.',
       });
       return;

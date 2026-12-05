@@ -9,6 +9,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
 import {
@@ -18,6 +19,7 @@ import {
   recordUserActivity,
 } from './firebase';
 import type { ApplicationStatus, JobApplicationDoc } from './jobsFirestore';
+import type { ResumeBankExtractionRow, ResumeBankSourceSection } from './resumeBankSheet';
 
 export type InterviewChannelStatus = 'Call' | 'Online' | 'Office';
 
@@ -389,6 +391,253 @@ export function buildMonitorPayloadFromApplication(
   };
 }
 
+function normalizePhoneDigits(phone?: string): string {
+  return (phone ?? '').replace(/\D+/g, '');
+}
+
+export function isExtractedResumeAlreadyInMonitor(
+  row: Pick<ResumeBankExtractionRow, 'id' | 'applicantName' | 'phoneNo'>,
+  monitors: Array<Pick<InterviewMonitorDoc, 'applicantUid' | 'candidateName' | 'mobileNo'>>
+): boolean {
+  const cleanRowId = sanitizeMonitorId(row.id);
+  const rowName = row.applicantName.trim().toLowerCase();
+  const rowDigits = normalizePhoneDigits(row.phoneNo);
+
+  return monitors.some((m) => {
+    if (m.applicantUid && m.applicantUid === cleanRowId) {
+      return true;
+    }
+    if (rowName && rowDigits.length >= 7) {
+      const mName = m.candidateName.trim().toLowerCase();
+      const mDigits = normalizePhoneDigits(m.mobileNo);
+      if (mName === rowName && mDigits === rowDigits) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+export interface ExtractedResumePickerFilter {
+  searchQuery?: string;
+  sourceSection?: 'ALL' | ResumeBankSourceSection;
+  hideAlreadyAdded?: boolean;
+  existingMonitors?: Array<Pick<InterviewMonitorDoc, 'applicantUid' | 'candidateName' | 'mobileNo'>>;
+}
+
+export function filterExtractedResumesForMonitor(
+  rows: ResumeBankExtractionRow[],
+  filter: ExtractedResumePickerFilter
+): ResumeBankExtractionRow[] {
+  const q = (filter.searchQuery ?? '').trim().toLowerCase();
+  const section = filter.sourceSection ?? 'ALL';
+  const existing = filter.existingMonitors ?? [];
+
+  return rows.filter((row) => {
+    if (section !== 'ALL' && row.sourceSection !== section) return false;
+    if (filter.hideAlreadyAdded && isExtractedResumeAlreadyInMonitor(row, existing)) {
+      return false;
+    }
+    if (!q) return true;
+    const haystack = [
+      row.applicantName,
+      row.latestJobTitle,
+      row.companyName,
+      row.addressArea,
+      row.addressCity,
+      row.phoneNo,
+      row.major,
+      row.educationDegree,
+      row.universityName,
+      row.skillsTechnical,
+      row.skillsSoftware,
+      row.skillsLanguage,
+      row.sourceFileName,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+export function formatExtractedResumeArea(
+  row: Pick<ResumeBankExtractionRow, 'addressArea' | 'addressCity'>,
+  fallbackArea = ''
+): string {
+  const area = row.addressArea.trim();
+  const city = row.addressCity.trim();
+  if (area && city) {
+    if (area.toLowerCase() === city.toLowerCase()) return area.slice(0, 120);
+    if (area.toLowerCase().includes(city.toLowerCase())) return area.slice(0, 120);
+    return `${area}, ${city}`.slice(0, 120);
+  }
+  return (area || city || fallbackArea).trim().slice(0, 120);
+}
+
+export function buildExtractedResumeMonitorNotes(
+  row: ResumeBankExtractionRow,
+  extraNotes = ''
+): string {
+  const parts: string[] = [];
+  if (extraNotes.trim()) {
+    parts.push(extraNotes.trim());
+  }
+
+  const originLabel =
+    row.sourceSection === 'SEEKER_RESUMES'
+      ? 'Resume Bank (Job Seeker)'
+      : 'Resume Bank (Employer Upload)';
+  parts.push(`${originLabel}: ${row.sourceFileName || row.id}`);
+
+  const roleSummary = [
+    row.latestJobTitle.trim(),
+    row.companyName.trim() ? `at ${row.companyName.trim()}` : '',
+    row.totalYearsExperience.trim() ? `(${row.totalYearsExperience.trim()} yrs exp)` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  if (roleSummary) parts.push(`Profile: ${roleSummary}`);
+
+  const educationSummary = [
+    row.educationDegree.trim(),
+    row.major.trim(),
+    row.universityName.trim(),
+    row.graduationYear.trim(),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (educationSummary) parts.push(`Education: ${educationSummary}`);
+
+  const skillsSummary = [
+    row.skillsLanguage.trim() ? `Languages: ${row.skillsLanguage.trim()}` : '',
+    row.skillsSoftware.trim() ? `Software: ${row.skillsSoftware.trim()}` : '',
+    row.skillsTechnical.trim() ? `Technical: ${row.skillsTechnical.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  if (skillsSummary) parts.push(skillsSummary);
+
+  return parts.join(' | ').slice(0, 1500);
+}
+
+export interface ExtractedResumeMonitorDefaults
+  extends Partial<
+    Pick<
+      InterviewMonitorInput,
+      | 'jobId'
+      | 'jobTitle'
+      | 'area'
+      | 'currentStatus'
+      | 'stage'
+      | 'currentSalary'
+      | 'expectedSalary'
+      | 'interviewDate'
+      | 'interviewTime'
+      | 'decision'
+      | 'notes'
+    >
+  > {
+  preferExtractedJobTitle?: boolean;
+  jobOptions?: Array<{ id: string; title: string; location?: string }>;
+}
+
+export function buildInterviewInputFromExtractedResume(
+  row: ResumeBankExtractionRow,
+  defaults?: ExtractedResumeMonitorDefaults
+): InterviewMonitorInput {
+  const fallbackFileName = row.sourceFileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  const candidateName = (row.applicantName.trim() || fallbackFileName || 'Applicant').slice(0, 120);
+
+  const extractedRole = row.latestJobTitle.trim();
+  const explicitJobTitle = (defaults?.jobTitle ?? '').trim();
+  const preferExtracted = defaults?.preferExtractedJobTitle ?? true;
+
+  let resolvedJobTitle = preferExtracted
+    ? extractedRole.length >= 2
+      ? extractedRole
+      : explicitJobTitle
+    : explicitJobTitle.length >= 2
+      ? explicitJobTitle
+      : extractedRole;
+
+  const jobOptions = defaults?.jobOptions ?? [];
+  const matchedJob = resolvedJobTitle
+    ? jobOptions.find((j) => j.title.trim().toLowerCase() === resolvedJobTitle.toLowerCase())
+    : undefined;
+
+  if (!resolvedJobTitle || resolvedJobTitle.length < 2) {
+    resolvedJobTitle = jobOptions[0]?.title || 'Construction Role';
+  }
+
+  const resolvedJobId = matchedJob?.id ?? (defaults?.jobId ?? '').trim();
+  const resolvedArea = formatExtractedResumeArea(
+    row,
+    defaults?.area || matchedJob?.location || ''
+  );
+
+  return sanitizeInterviewMonitorInput({
+    candidateName,
+    jobId: resolvedJobId,
+    jobTitle: resolvedJobTitle,
+    area: resolvedArea,
+    mobileNo: row.phoneNo.trim(),
+    currentStatus: defaults?.currentStatus ?? 'Call',
+    stage: defaults?.stage ?? 'SCREENING_PASSED',
+    currentSalary: defaults?.currentSalary ?? 0,
+    expectedSalary: defaults?.expectedSalary ?? 0,
+    interviewDate: defaults?.interviewDate ?? '',
+    interviewTime: defaults?.interviewTime ?? '',
+    decision: defaults?.decision ?? 'PENDING',
+    notes: buildExtractedResumeMonitorNotes(row, defaults?.notes ?? ''),
+  });
+}
+
+export function buildBulkMonitorPayloadsFromExtractedResumes(params: {
+  employerUid: string;
+  rows: ResumeBankExtractionRow[];
+  defaults?: ExtractedResumeMonitorDefaults;
+  existingMonitors?: Array<Pick<InterviewMonitorDoc, 'applicantUid' | 'candidateName' | 'mobileNo'>>;
+  skipDuplicates?: boolean;
+}): {
+  payloads: Array<Omit<InterviewMonitorDoc, 'createdAt' | 'updatedAt'>>;
+  skippedDuplicateIds: string[];
+} {
+  const cleanEmployerUid = sanitizeMonitorId(params.employerUid);
+  const skipDuplicates = params.skipDuplicates ?? true;
+  const existing = params.existingMonitors ?? [];
+  const payloads: Array<Omit<InterviewMonitorDoc, 'createdAt' | 'updatedAt'>> = [];
+  const skippedDuplicateIds: string[] = [];
+  const seenRowIds = new Set<string>();
+  const batchToken = Date.now().toString(36);
+
+  params.rows.forEach((row, index) => {
+    const cleanRowId = sanitizeMonitorId(row.id);
+    if (seenRowIds.has(cleanRowId)) return;
+    seenRowIds.add(cleanRowId);
+
+    if (skipDuplicates && isExtractedResumeAlreadyInMonitor(row, existing)) {
+      skippedDuplicateIds.push(row.id);
+      return;
+    }
+
+    const sanitizedInput = buildInterviewInputFromExtractedResume(row, params.defaults);
+    const monitorId = sanitizeMonitorId(
+      `mon_rbk_${batchToken}_${index}_${Math.random().toString(36).slice(2, 6)}`
+    );
+
+    payloads.push({
+      id: monitorId,
+      employerUid: cleanEmployerUid,
+      sourceType: 'MANUAL',
+      applicationId: '',
+      applicantUid: cleanRowId,
+      ...sanitizedInput,
+    });
+  });
+
+  return { payloads, skippedDuplicateIds };
+}
+
 export async function ensureInterviewMonitorFromApplication(
   app: JobApplicationDoc,
   extras?: { area?: string; mobileNo?: string }
@@ -519,20 +768,22 @@ export async function syncApplicationsToInterviewMonitor(params: {
 
 export async function createManualInterviewMonitor(
   employerUid: string,
-  input: InterviewMonitorInput
+  input: InterviewMonitorInput,
+  options?: { applicantUid?: string }
 ): Promise<InterviewMonitorDoc> {
   const monitorId = sanitizeMonitorId(
     `mon_man_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   );
   const path = `interviewMonitors/${monitorId}`;
   const clean = sanitizeInterviewMonitorInput(input);
+  const cleanApplicantUid = options?.applicantUid ? sanitizeMonitorId(options.applicantUid) : '';
 
   const payload: Omit<InterviewMonitorDoc, 'createdAt' | 'updatedAt'> = {
     id: monitorId,
     employerUid: sanitizeMonitorId(employerUid),
     sourceType: 'MANUAL',
     applicationId: '',
-    applicantUid: '',
+    applicantUid: cleanApplicantUid,
     ...clean,
   };
 
@@ -554,6 +805,54 @@ export async function createManualInterviewMonitor(
     return payload;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function createBulkInterviewMonitorsFromExtractions(params: {
+  employerUid: string;
+  rows: ResumeBankExtractionRow[];
+  defaults?: ExtractedResumeMonitorDefaults;
+  existingMonitors?: Array<Pick<InterviewMonitorDoc, 'applicantUid' | 'candidateName' | 'mobileNo'>>;
+  skipDuplicates?: boolean;
+}): Promise<{
+  created: InterviewMonitorDoc[];
+  skippedDuplicateIds: string[];
+}> {
+  const { payloads, skippedDuplicateIds } = buildBulkMonitorPayloadsFromExtractedResumes(params);
+  if (payloads.length === 0) {
+    return { created: [], skippedDuplicateIds };
+  }
+
+  const chunkSize = 450;
+  try {
+    for (let i = 0; i < payloads.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      const slice = payloads.slice(i, i + chunkSize);
+      for (const payload of slice) {
+        batch.set(doc(db, 'interviewMonitors', payload.id), {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
+    void recordUserActivity({
+      userUid: params.employerUid,
+      category: 'JOB_POST',
+      title: `Bulk added ${payloads.length} candidate(s) from Resume Bank`,
+      detail: payloads
+        .slice(0, 3)
+        .map((p) => p.candidateName)
+        .join(', '),
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('buildhire:interviews-updated'));
+    }
+    return { created: payloads, skippedDuplicateIds };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'interviewMonitors');
   }
 }
 

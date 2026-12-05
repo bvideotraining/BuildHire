@@ -41,12 +41,12 @@ import { maskEmailAddress } from '../../lib/emailTemplates';
 import {
   createSavedSearch,
   deleteSavedSearch,
-  fetchMyApplications,
   fetchPublishedJobs,
   fetchSavedJobs,
   fetchSavedSearches,
   removeSavedJobById,
   saveJobBookmark,
+  subscribeMyApplications,
   toggleSavedSearchAlert,
   updateSavedJobNote,
   updateSavedSearchAlert,
@@ -67,11 +67,12 @@ import {
 } from '../../lib/notificationService';
 import {
   createOrOpenMessageThread,
-  fetchCandidateInvitations,
-  fetchMyMessageThreads,
-  fetchThreadMessages,
+  markThreadAsRead,
   respondToInvitation,
   sendThreadMessage,
+  subscribeCandidateInvitations,
+  subscribeMyMessageThreads,
+  subscribeThreadMessages,
   type JobInvitationDoc,
   type MessageThreadDoc,
   type ThreadMessageDoc,
@@ -218,39 +219,18 @@ function CareerHubWorkspaceInner({
     if (!user?.uid) return;
     setLoading(true);
     try {
-      const [
-        publishedJobs,
-        myApps,
-        mySavedJobs,
-        myAlerts,
-        myInvites,
-        myThreads,
-      ] = await Promise.all([
+      const [publishedJobs, mySavedJobs, myAlerts] = await Promise.all([
         fetchPublishedJobs(),
-        fetchMyApplications(user.uid),
         fetchSavedJobs(user.uid),
         fetchSavedSearches(user.uid),
-        fetchCandidateInvitations(user.uid),
-        fetchMyMessageThreads(user.uid, 'JOB_SEEKER'),
       ]);
 
       setJobs(publishedJobs);
-      setApplications(
-        [...myApps].sort(
-          (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
-        )
-      );
       setSavedJobs(mySavedJobs);
       setNoteDrafts(
         Object.fromEntries(mySavedJobs.map((item) => [item.id, item.note ?? '']))
       );
       setAlerts(myAlerts);
-      setInvitations(myInvites);
-      setThreads(myThreads);
-      setActiveThread((prev) => {
-        if (prev && myThreads.some((t) => t.id === prev.id)) return prev;
-        return myThreads[0] ?? null;
-      });
     } catch (err) {
       onPushToast({
         tone: 'warning',
@@ -273,6 +253,32 @@ function CareerHubWorkspaceInner({
   }, [loadWorkspace]);
 
   useEffect(() => {
+    if (!user?.uid) return;
+    const unsubApps = subscribeMyApplications(user.uid, (myApps) => {
+      setApplications(myApps);
+    });
+    const unsubInvites = subscribeCandidateInvitations(user.uid, (myInvites) => {
+      setInvitations(myInvites);
+    });
+    const unsubThreads = subscribeMyMessageThreads(user.uid, 'JOB_SEEKER', (myThreads) => {
+      setThreads(myThreads);
+      setActiveThread((prev) => {
+        if (prev) {
+          const updated = myThreads.find((t) => t.id === prev.id);
+          if (updated) return updated;
+        }
+        return myThreads[0] ?? null;
+      });
+    });
+
+    return () => {
+      unsubApps();
+      unsubInvites();
+      unsubThreads();
+    };
+  }, [user?.uid]);
+
+  useEffect(() => {
     const onUpdated = () => {
       void refreshEmailActivity();
     };
@@ -285,22 +291,22 @@ function CareerHubWorkspaceInner({
       setMessages([]);
       return;
     }
-    let active = true;
     setLoadingMessages(true);
-    fetchThreadMessages(activeThread.id)
-      .then((list) => {
-        if (active) setMessages(list);
-      })
-      .catch(() => {
-        // Handled smoothly
-      })
-      .finally(() => {
-        if (active) setLoadingMessages(false);
-      });
+    const unsub = subscribeThreadMessages(activeThread.id, (list) => {
+      setMessages(list);
+      setLoadingMessages(false);
+    });
     return () => {
-      active = false;
+      unsub();
     };
   }, [activeThread?.id]);
+
+  useEffect(() => {
+    if (!activeThread?.id || activeTab !== 'inbox') return;
+    if ((activeThread.candidateUnreadCount ?? 0) > 0) {
+      void markThreadAsRead(activeThread.id, 'CANDIDATE');
+    }
+  }, [activeThread?.id, activeThread?.candidateUnreadCount, activeTab]);
 
   const jobById = useMemo(() => {
     const map = new Map<string, JobDoc>();
@@ -347,6 +353,11 @@ function CareerHubWorkspaceInner({
   const pendingInvitationsCount = useMemo(
     () => invitations.filter((inv) => inv.status === 'PENDING').length,
     [invitations]
+  );
+
+  const unreadMessagesCount = useMemo(
+    () => threads.reduce((acc, t) => acc + (t.candidateUnreadCount ?? 0), 0),
+    [threads]
   );
 
   const handleOpenOrStartThread = async (params: {
@@ -466,25 +477,14 @@ function CareerHubWorkspaceInner({
     if (!user?.uid || !activeThread || !composer.trim()) return;
     setSendingMessage(true);
     try {
-      const sent = await sendThreadMessage({
+      await sendThreadMessage({
         threadId: activeThread.id,
         senderUid: user.uid,
         senderName: userDoc?.displayName || user.displayName || 'Candidate',
         senderRole: effectiveRole ?? 'JOB_SEEKER',
         body: composer,
+        thread: activeThread,
       });
-      setMessages((prev) => [...prev, sent]);
-      setThreads((prev) =>
-        prev.map((t) =>
-          t.id === activeThread.id
-            ? {
-                ...t,
-                lastMessagePreview: sent.body.slice(0, 240),
-                lastSenderUid: sent.senderUid,
-              }
-            : t
-        )
-      );
       setComposer('');
     } catch (err) {
       onPushToast({
@@ -827,7 +827,7 @@ function CareerHubWorkspaceInner({
       id: 'inbox',
       labelEn: 'Invitations & Inbox',
       labelAr: 'الدعوات والرسائل',
-      count: pendingInvitationsCount + threads.length,
+      count: pendingInvitationsCount + unreadMessagesCount,
       icon: Inbox,
     },
     {
@@ -1404,6 +1404,7 @@ function CareerHubWorkspaceInner({
                 ) : (
                   threads.map((thread) => {
                     const isSelected = activeThread?.id === thread.id;
+                    const unreadCount = thread.candidateUnreadCount ?? 0;
                     return (
                       <button
                         key={thread.id}
@@ -1415,9 +1416,16 @@ function CareerHubWorkspaceInner({
                             : 'border-border bg-card hover:bg-secondary/40'
                         }`}
                       >
-                        <p className="font-display text-sm font-semibold text-foreground">
-                          {thread.companyName}
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-display text-sm font-semibold text-foreground">
+                            {thread.companyName}
+                          </p>
+                          {unreadCount > 0 && (
+                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 font-mono text-[10px] font-bold text-primary-foreground tabular-nums">
+                              {unreadCount}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] font-medium text-primary">{thread.jobTitle}</p>
                         <p className="mt-1 truncate text-xs text-muted-foreground">
                           {thread.lastMessagePreview}

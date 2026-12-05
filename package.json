@@ -10,7 +10,10 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:unit": "tsx --test tests/unit/*.test.ts"
+    "test:unit": "tsx --test tests/unit/*.test.ts",
+    "test:security": "tsx --test tests/security/*.test.ts",
+    "test:integration": "tsx --test tests/integration/*.test.ts",
+    "test": "npm run test:unit && npm run test:security && npm run test:integration"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -30,6 +33,7 @@
     "mammoth": "^1.13.0",
     "motion": "^12.23.24",
     "nodemailer": "^10.6.1",
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

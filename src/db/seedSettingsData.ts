@@ -409,7 +409,7 @@ export const GOOGLE_SETUP_STEPS: SetupStepItem[] = [
     titleEn: 'Verify Google Search Console & Test Sign-In',
     titleAr: 'التحقق من Search Console واختبار الدخول',
     summaryEn:
-      'Verify domain ownership in Google Search Console for job indexing, then test Google Popup Sign-In from Phase 04 Authentication.',
+      'Verify domain ownership in Google Search Console for job indexing, then test Google Popup Sign-In from Account Authentication.',
     summaryAr:
       'أكمل إثبات ملكية النطاق في Search Console لأرشفة الوظائف ثم اختبر تسجيل الدخول بحساب Google.',
   },
@@ -440,9 +440,9 @@ export const SOCIAL_SETUP_STEPS: SetupStepItem[] = [
     titleEn: 'Configure Facebook & Instagram Business Presence',
     titleAr: 'إعداد حسابات Facebook وInstagram للأعمال',
     summaryEn:
-      'Enter your Facebook page URL and Instagram handle, and use BuildHire’s 1080×1080 / 1080×1920 QR story card exporter in Phase 05 for Instagram & Snapchat posts.',
+      'Enter your Facebook page URL and Instagram handle, and use BuildHire’s 1080×1080 / 1080×1920 QR story card exporter in Jobs Marketplace for Instagram & Snapchat posts.',
     summaryAr:
-      'أدخل رابط Facebook وحساب Instagram واستخدم مصدّر بطاقات 1080×1080 و1080×1920 المزودة برمز QR في المرحلة 05.',
+      'أدخل رابط Facebook وحساب Instagram واستخدم مصدّر بطاقات 1080×1080 و1080×1920 المزودة برمز QR في سوق الوظائف.',
   },
   {
     step: 4,
@@ -467,9 +467,9 @@ export const SOCIAL_SETUP_STEPS: SetupStepItem[] = [
     titleEn: 'Test Live Share Events & QR Deep Links',
     titleAr: 'اختبار روابط المشاركة ورموز QR المباشرة',
     summaryEn:
-      'Open any published job in Phase 05, trigger a social share or download a QR card, and verify the attribution event appears in Employer Share Analytics.',
+      'Open any published job in Jobs Marketplace, trigger a social share or download a QR card, and verify the attribution event appears in Employer Share Analytics.',
     summaryAr:
-      'افتح أي وظيفة منشورة في المرحلة 05 واختبر المشاركة أو تنزيل بطاقة QR وتحقق من تسجيل الحدث في التحليلات.',
+      'افتح أي وظيفة منشورة في سوق الوظائف واختبر المشاركة أو تنزيل بطاقة QR وتحقق من تسجيل الحدث في التحليلات.',
   },
 ];
 
@@ -529,9 +529,9 @@ export const AI_SETUP_STEPS: SetupStepItem[] = [
     titleEn: 'Test Live Resume Parsing & Employer Screening',
     titleAr: 'اختبار تحليل السيرة الذاتية وفرز المرشحين',
     summaryEn:
-      'Upload a sample PDF/DOCX in Phase 06 Resume Studio to verify magic-byte scanning, Gemini structured JSON output, and ATS score calibration.',
+      'Upload a sample PDF/DOCX in Resume Studio to verify magic-byte scanning, Gemini structured JSON output, and ATS score calibration.',
     summaryAr:
-      'ارفع سيرة ذاتية تجريبية في المرحلة 06 للتأكد من فحص الملف واستخراج البيانات وحساب درجة التوافق.',
+      'ارفع سيرة ذاتية تجريبية في استوديو السيرة الذاتية للتأكد من فحص الملف واستخراج البيانات وحساب درجة التوافق.',
   },
 ];
 
@@ -689,9 +689,9 @@ export const CLAUDE_SETUP_STEPS: SetupStepItem[] = [
     titleEn: 'Restart Server & Test Live Excel Extraction in Resumes & ATS',
     titleAr: 'إعادة تشغيل الخادم واختبار الاستخراج المباشر إلى Excel',
     summaryEn:
-      'Click "Refresh Status" above to confirm ANTHROPIC_API_KEY shows Configured, then open Resumes & ATS -> Upload CV / LinkedIn -> Extract to Live Excel (Claude AI).',
+      'Click "Refresh Status" above to confirm ANTHROPIC_API_KEY shows Configured, then sign in as an Employer or Admin and open Resumes & ATS -> Live Excel (AI).',
     summaryAr:
-      'اضغط "تحديث الحالة" أعلاه للتأكد من جاهزية ANTHROPIC_API_KEY، ثم افتح قسم السير الذاتية واضغط استخراج البيانات إلى Excel عبر Claude AI.',
+      'اضغط "تحديث الحالة" أعلاه للتأكد من جاهزية ANTHROPIC_API_KEY، ثم سجّل الدخول كصاحب عمل أو مدير وافتح قسم السير الذاتية -> جدول Excel المباشر (AI).',
     commandOrPath: 'POST /api/resumes/extract-excel',
   },
 ];

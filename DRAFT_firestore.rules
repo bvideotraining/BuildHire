@@ -60,7 +60,11 @@ service cloud.firestore {
         isAdmin() ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.primaryRole == 'EMPLOYER'
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.primaryRole == 'EMPLOYER' &&
+          (
+            !('accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus != 'SUSPENDED'
+          )
         )
       );
     }
@@ -287,6 +291,7 @@ service cloud.firestore {
           'id', 'jobId', 'jobTitle', 'jobOwnerUid', 'companyName',
           'applicantUid', 'applicantName', 'applicantEmail', 'applicantSpecialization',
           'coverNote', 'expectedSalary', 'screeningAnswer', 'utmSource',
+          'resumeId', 'resumeFileName', 'hasStoredFile',
           'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -302,6 +307,9 @@ service cloud.firestore {
         && data.expectedSalary is number && data.expectedSalary >= 0
         && data.screeningAnswer is string && data.screeningAnswer.size() <= 400
         && data.utmSource is string && data.utmSource.size() <= 60
+        && (!('resumeId' in data) || isValidId(data.resumeId))
+        && (!('resumeFileName' in data) || (data.resumeFileName is string && data.resumeFileName.size() <= 180))
+        && (!('hasStoredFile' in data) || data.hasStoredFile is bool)
         && data.status in ['SUBMITTED', 'UNDER_REVIEW', 'SHORTLISTED', 'INTERVIEW', 'REJECTED', 'HIRED']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -399,7 +407,8 @@ service cloud.firestore {
           'headline', 'specialization', 'yearsExperience', 'summary', 'coreCompetenciesText',
           'skillsText', 'languagesText', 'computerSkillsText', 'softSkillsText', 'technicalSkillsText',
           'certificationsText', 'experienceText', 'experienceEntries', 'educationText', 'atsScore',
-          'templateId', 'createdAt', 'updatedAt'
+          'templateId', 'binaryStorageMode', 'binaryChunkCount', 'fileSha256', 'sharedWithUids',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
@@ -437,8 +446,48 @@ service cloud.firestore {
         && data.educationText is string && data.educationText.size() <= 1500
         && data.atsScore is number && data.atsScore >= 0 && data.atsScore <= 100
         && (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 40))
+        && (!('binaryStorageMode' in data) || data.binaryStorageMode in ['firestore-chunks', 'firebase-storage', 'none'])
+        && (!('binaryChunkCount' in data) || (data.binaryChunkCount is int && data.binaryChunkCount >= 0 && data.binaryChunkCount <= 64))
+        && (!('fileSha256' in data) || (data.fileSha256 is string && data.fileSha256.size() <= 128))
+        && (!('sharedWithUids' in data) || (data.sharedWithUids is list && data.sharedWithUids.size() <= 100))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidBinaryChunk(data, parentId) {
+      return data.keys().hasAll([
+          'id', 'parentId', 'ownerUid', 'chunkIndex', 'totalChunks', 'data', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'parentId', 'ownerUid', 'chunkIndex', 'totalChunks', 'data', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.parentId == parentId
+        && isValidId(data.ownerUid)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 64
+        && data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 64
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 800000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'fileName', 'mimeType', 'fileSizeBytes',
+          'fileSha256', 'binaryChunkCount', 'visibility', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'fileName', 'mimeType', 'fileSizeBytes',
+          'fileSha256', 'binaryChunkCount', 'visibility', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.fileName is string && data.fileName.size() >= 2 && data.fileName.size() <= 180
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 120
+        && data.fileSizeBytes is int && data.fileSizeBytes > 0 && data.fileSizeBytes <= 5242880
+        && data.fileSha256 is string && data.fileSha256.size() >= 8 && data.fileSha256.size() <= 128
+        && data.binaryChunkCount is int && data.binaryChunkCount >= 1 && data.binaryChunkCount <= 64
+        && data.visibility in ['PUBLIC', 'PRIVATE']
+        && data.createdAt is timestamp;
     }
 
     function isValidCvScreeningReport(data) {
@@ -500,7 +549,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'employerUid', 'employerName', 'companyName', 'candidateUid',
           'candidateName', 'jobId', 'jobTitle', 'lastMessagePreview',
-          'lastSenderUid', 'createdAt', 'updatedAt'
+          'lastSenderUid', 'employerUnreadCount', 'candidateUnreadCount',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.employerUid)
@@ -512,6 +562,8 @@ service cloud.firestore {
         && data.jobTitle is string && data.jobTitle.size() >= 2 && data.jobTitle.size() <= 180
         && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240
         && isValidId(data.lastSenderUid)
+        && (!('employerUnreadCount' in data) || (data.employerUnreadCount is int && data.employerUnreadCount >= 0 && data.employerUnreadCount <= 10000))
+        && (!('candidateUnreadCount' in data) || (data.candidateUnreadCount is int && data.candidateUnreadCount >= 0 && data.candidateUnreadCount <= 10000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1142,6 +1194,125 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidEmployerExperienceEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['job', 'company', 'start', 'end'])
+        && entry.keys().hasOnly(['job', 'company', 'start', 'end'])
+        && entry.job is string && entry.job.size() >= 1 && entry.job.size() <= 160
+        && entry.company is string && entry.company.size() >= 1 && entry.company.size() <= 160
+        && entry.start is string && entry.start.size() <= 40
+        && entry.end is string && entry.end.size() <= 40;
+    }
+
+    function isValidEmployerResume(data) {
+      return data.keys().hasAll([
+          'id', 'uploadedByUid', 'uploadedByName', 'companyName', 'candidateNameHint',
+          'fileName', 'mimeType', 'fileSizeBytes', 'fileSha256',
+          'binaryStorageMode', 'binaryChunkCount', 'virusScanStatus',
+          'extractedPreviewText', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uploadedByUid', 'uploadedByName', 'companyName', 'candidateNameHint',
+          'fileName', 'mimeType', 'fileSizeBytes', 'fileSha256',
+          'binaryStorageMode', 'binaryChunkCount', 'virusScanStatus',
+          'extractedPreviewText', 'notes',
+          'jobTitle', 'dateOfBirth', 'age', 'ageYears', 'area', 'city',
+          'educationMajor', 'experiences', 'englishLevel', 'softwareSkills',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.uploadedByUid)
+        && data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120
+        && data.companyName is string && data.companyName.size() <= 140
+        && data.candidateNameHint is string && data.candidateNameHint.size() <= 140
+        && data.fileName is string && data.fileName.size() >= 2 && data.fileName.size() <= 180
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 120
+        && data.fileSizeBytes is int && data.fileSizeBytes > 0 && data.fileSizeBytes <= 5242880
+        && data.fileSha256 is string && data.fileSha256.size() >= 8 && data.fileSha256.size() <= 128
+        && data.binaryStorageMode in ['firestore-chunks', 'firebase-storage', 'none']
+        && data.binaryChunkCount is int && data.binaryChunkCount >= 0 && data.binaryChunkCount <= 64
+        && data.virusScanStatus in ['CLEAN', 'PENDING']
+        && data.extractedPreviewText is string && data.extractedPreviewText.size() <= 12000
+        && data.notes is string && data.notes.size() <= 1000
+        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 160))
+        && (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.size() <= 40))
+        && (!('age' in data) || (data.age is string && data.age.size() <= 40))
+        && (!('ageYears' in data) || (data.ageYears is int && data.ageYears >= 0 && data.ageYears <= 100))
+        && (!('area' in data) || (data.area is string && data.area.size() <= 160))
+        && (!('city' in data) || data.city in ['', 'Out of Cairo', 'Cairo', 'Giza'])
+        && (!('educationMajor' in data) || (data.educationMajor is string && data.educationMajor.size() <= 200))
+        && (!('experiences' in data) || (
+          data.experiences is list &&
+          data.experiences.size() <= 3 &&
+          (data.experiences.size() < 1 || isValidEmployerExperienceEntry(data.experiences[0])) &&
+          (data.experiences.size() < 2 || isValidEmployerExperienceEntry(data.experiences[1])) &&
+          (data.experiences.size() < 3 || isValidEmployerExperienceEntry(data.experiences[2]))
+        ))
+        && (!('englishLevel' in data) || data.englishLevel in ['', 'Basic', 'Good', 'Very Good', 'Fluent', 'Native'])
+        && (!('softwareSkills' in data) || (
+          data.softwareSkills is list &&
+          data.softwareSkills.size() <= 7 &&
+          data.softwareSkills.hasOnly(['None', 'Office', 'PDF', 'SharePoint', 'ERP', 'Shop Drawing', 'Planning'])
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResumeBankExtraction(data) {
+      return data.keys().hasAll([
+          'id', 'sourceSection', 'sourceResumeId', 'sourceFileName',
+          'applicantName', 'dateOfBirth', 'age', 'phoneNo',
+          'addressArea', 'addressCity', 'educationDegree', 'universityName',
+          'major', 'graduationYear', 'courses',
+          'skillsLanguage', 'skillsSoft', 'skillsSoftware', 'skillsTechnical',
+          'totalYearsExperience', 'latestJobTitle', 'companyName', 'startEndMonthYear',
+          'duties', 'achievements', 'aiProvider', 'aiModel', 'aiEffort',
+          'extractedByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sourceSection', 'sourceResumeId', 'sourceFileName',
+          'applicantName', 'dateOfBirth', 'age', 'phoneNo',
+          'addressArea', 'addressCity', 'educationDegree', 'universityName',
+          'major', 'graduationYear', 'courses',
+          'skillsLanguage', 'skillsSoft', 'skillsSoftware', 'skillsTechnical',
+          'totalYearsExperience', 'latestJobTitle', 'companyName', 'startEndMonthYear',
+          'duties', 'achievements', 'aiProvider', 'aiModel', 'aiEffort',
+          'extractedByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.sourceSection in ['SEEKER_RESUMES', 'EMPLOYER_UPLOADS']
+        && isValidId(data.sourceResumeId)
+        && data.sourceFileName is string && data.sourceFileName.size() >= 1 && data.sourceFileName.size() <= 180
+        && data.applicantName is string && data.applicantName.size() <= 160
+        && data.dateOfBirth is string && data.dateOfBirth.size() <= 40
+        && data.age is string && data.age.size() <= 40
+        && data.phoneNo is string && data.phoneNo.size() <= 60
+        && data.addressArea is string && data.addressArea.size() <= 160
+        && data.addressCity is string && data.addressCity.size() <= 120
+        && data.educationDegree is string && data.educationDegree.size() <= 240
+        && data.universityName is string && data.universityName.size() <= 240
+        && data.major is string && data.major.size() <= 240
+        && data.graduationYear is string && data.graduationYear.size() <= 40
+        && data.courses is string && data.courses.size() <= 2000
+        && data.skillsLanguage is string && data.skillsLanguage.size() <= 800
+        && data.skillsSoft is string && data.skillsSoft.size() <= 1200
+        && data.skillsSoftware is string && data.skillsSoftware.size() <= 1200
+        && data.skillsTechnical is string && data.skillsTechnical.size() <= 1200
+        && data.totalYearsExperience is string && data.totalYearsExperience.size() <= 40
+        && data.latestJobTitle is string && data.latestJobTitle.size() <= 180
+        && data.companyName is string && data.companyName.size() <= 180
+        && data.startEndMonthYear is string && data.startEndMonthYear.size() <= 80
+        && data.duties is string && data.duties.size() <= 4000
+        && data.achievements is string && data.achievements.size() <= 4000
+        && data.aiProvider in ['claude', 'gemini', 'manual']
+        && data.aiModel is string && data.aiModel.size() <= 80
+        && data.aiEffort is string && data.aiEffort.size() <= 30
+        && isValidId(data.extractedByUid)
+        && isValidId(data.updatedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /test/connection {
       allow get: if true;
     }
@@ -1479,10 +1650,13 @@ service cloud.firestore {
 
     match /resumes/{resumeId} {
       allow get: if isVerifiedUser() && isValidId(resumeId) && (
-        resource == null || existing().ownerUid == request.auth.uid || isAdmin()
+        resource == null ||
+        existing().ownerUid == request.auth.uid ||
+        isAdmin() ||
+        isVerifiedEmployer()
       );
       allow list: if isVerifiedUser() && (
-        resource.data.ownerUid == request.auth.uid || isAdmin()
+        resource.data.ownerUid == request.auth.uid || isAdmin() || isVerifiedEmployer()
       );
       allow create: if isVerifiedUser()
         && isValidId(resumeId)
@@ -1507,13 +1681,137 @@ service cloud.firestore {
               'headline', 'specialization', 'yearsExperience', 'summary', 'coreCompetenciesText',
               'skillsText', 'languagesText', 'computerSkillsText', 'softSkillsText', 'technicalSkillsText',
               'certificationsText', 'experienceText', 'experienceEntries', 'educationText', 'atsScore',
-              'templateId', 'updatedAt'
+              'templateId', 'fileName', 'mimeType', 'fileSizeBytes',
+              'binaryStorageMode', 'binaryChunkCount', 'fileSha256', 'sharedWithUids',
+              'updatedAt'
             ])
           )
         );
       allow delete: if isVerifiedUser() && isValidId(resumeId) && (
         existing().ownerUid == request.auth.uid || isAdmin()
       );
+
+      match /fileChunks/{chunkId} {
+        allow get: if isVerifiedUser() && isValidId(resumeId) && isValidId(chunkId) && (
+          resource == null ||
+          isAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          (
+            isVerifiedEmployer() &&
+            exists(/databases/$(database)/documents/resumes/$(resumeId)) &&
+            (
+              (
+                'sharedWithUids' in get(/databases/$(database)/documents/resumes/$(resumeId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/resumes/$(resumeId)).data.sharedWithUids
+              ) ||
+              !('sharedWithUids' in get(/databases/$(database)/documents/resumes/$(resumeId)).data) ||
+              get(/databases/$(database)/documents/resumes/$(resumeId)).data.id == resumeId
+            )
+          )
+        );
+        allow list: if isVerifiedUser() && isValidId(resumeId) && (
+          isAdmin() ||
+          resource.data.ownerUid == request.auth.uid ||
+          (
+            isVerifiedEmployer() &&
+            exists(/databases/$(database)/documents/resumes/$(resumeId)) &&
+            (
+              (
+                'sharedWithUids' in get(/databases/$(database)/documents/resumes/$(resumeId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/resumes/$(resumeId)).data.sharedWithUids
+              ) ||
+              !('sharedWithUids' in get(/databases/$(database)/documents/resumes/$(resumeId)).data) ||
+              get(/databases/$(database)/documents/resumes/$(resumeId)).data.id == resumeId
+            )
+          )
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(resumeId)
+          && isValidId(chunkId)
+          && isValidBinaryChunk(incoming(), resumeId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() ||
+            !exists(/databases/$(database)/documents/resumes/$(resumeId)) ||
+            get(/databases/$(database)/documents/resumes/$(resumeId)).data.ownerUid == request.auth.uid
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(resumeId)
+          && isValidId(chunkId)
+          && isValidBinaryChunk(incoming(), resumeId)
+          && incoming().ownerUid == existing().ownerUid
+          && (existing().ownerUid == request.auth.uid || isAdmin())
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(resumeId) && isValidId(chunkId) && (
+          existing().ownerUid == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    match /mediaAssets/{assetId} {
+      allow get: if isValidId(assetId) && (
+        resource == null ||
+        existing().visibility == 'PUBLIC' ||
+        (isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin()))
+      );
+      allow list: if resource.data.visibility == 'PUBLIC'
+        || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin()));
+      allow create: if isVerifiedUser()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming())
+        && (incoming().ownerUid == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(assetId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+
+      match /fileChunks/{chunkId} {
+        allow get: if isValidId(assetId) && isValidId(chunkId) && (
+          resource == null ||
+          (
+            exists(/databases/$(database)/documents/mediaAssets/$(assetId)) &&
+            (
+              get(/databases/$(database)/documents/mediaAssets/$(assetId)).data.visibility == 'PUBLIC' ||
+              (isVerifiedUser() && (
+                get(/databases/$(database)/documents/mediaAssets/$(assetId)).data.ownerUid == request.auth.uid ||
+                isAdmin()
+              ))
+            )
+          )
+        );
+        allow list: if isValidId(assetId) && (
+          (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin())) ||
+          (
+            exists(/databases/$(database)/documents/mediaAssets/$(assetId)) &&
+            get(/databases/$(database)/documents/mediaAssets/$(assetId)).data.visibility == 'PUBLIC'
+          )
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(assetId)
+          && isValidId(chunkId)
+          && isValidBinaryChunk(incoming(), assetId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/mediaAssets/$(assetId)) &&
+              get(/databases/$(database)/documents/mediaAssets/$(assetId)).data.ownerUid == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(assetId)
+          && isValidId(chunkId)
+          && isValidBinaryChunk(incoming(), assetId)
+          && incoming().ownerUid == existing().ownerUid
+          && (existing().ownerUid == request.auth.uid || isAdmin())
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(assetId) && isValidId(chunkId) && (
+          existing().ownerUid == request.auth.uid || isAdmin()
+        );
+      }
     }
 
     match /screeningReports/{reportId} {
@@ -1606,14 +1904,28 @@ service cloud.firestore {
         && incoming().candidateUid == existing().candidateUid
         && incoming().jobId == existing().jobId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
         && (
           existing().employerUid == request.auth.uid ||
           existing().candidateUid == request.auth.uid ||
           isAdmin()
         )
-        && incoming().lastSenderUid == request.auth.uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'lastSenderUid', 'updatedAt']);
+        && (
+          (
+            incoming().updatedAt == request.time
+            && incoming().lastSenderUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessagePreview', 'lastSenderUid', 'employerUnreadCount', 'candidateUnreadCount', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().updatedAt == existing().updatedAt
+            && (
+              (existing().employerUid == request.auth.uid && incoming().employerUnreadCount == 0 && incoming().diff(existing()).affectedKeys().hasOnly(['employerUnreadCount'])) ||
+              (existing().candidateUid == request.auth.uid && incoming().candidateUnreadCount == 0 && incoming().diff(existing()).affectedKeys().hasOnly(['candidateUnreadCount'])) ||
+              isAdmin()
+            )
+          )
+        );
       allow delete: if isAdmin() && isValidId(threadId);
 
       match /messages/{messageId} {
@@ -1963,6 +2275,109 @@ service cloud.firestore {
         && (existing().employerUid == request.auth.uid || isAdmin());
       allow delete: if isVerifiedUser() && isValidId(monitorId) && (
         existing().employerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /employerResumes/{resumeId} {
+      allow get: if isVerifiedEmployer() && isValidId(resumeId);
+      allow list: if isVerifiedEmployer();
+      allow create: if isVerifiedEmployer()
+        && isValidId(resumeId)
+        && isValidEmployerResume(incoming())
+        && incoming().id == resumeId
+        && incoming().uploadedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmployer()
+        && isValidId(resumeId)
+        && isValidEmployerResume(incoming())
+        && incoming().id == existing().id
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().uploadedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'candidateNameHint', 'companyName', 'notes', 'extractedPreviewText',
+              'jobTitle', 'dateOfBirth', 'age', 'ageYears', 'area', 'city',
+              'educationMajor', 'experiences', 'englishLevel', 'softwareSkills', 'updatedAt'
+            ])
+          ) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'candidateNameHint', 'companyName', 'notes',
+            'jobTitle', 'dateOfBirth', 'age', 'ageYears', 'area', 'city',
+            'educationMajor', 'experiences', 'englishLevel', 'softwareSkills', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedEmployer() && isValidId(resumeId) && (
+        existing().uploadedByUid == request.auth.uid || isAdmin()
+      );
+
+      match /fileChunks/{chunkId} {
+        allow get: if isVerifiedEmployer() && isValidId(resumeId) && isValidId(chunkId) && (
+          resource == null ||
+          exists(/databases/$(database)/documents/employerResumes/$(resumeId))
+        );
+        allow list: if isVerifiedEmployer()
+          && isValidId(resumeId)
+          && exists(/databases/$(database)/documents/employerResumes/$(resumeId));
+        allow create: if isVerifiedEmployer()
+          && isValidId(resumeId)
+          && isValidId(chunkId)
+          && isValidBinaryChunk(incoming(), resumeId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/employerResumes/$(resumeId))
+          && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/employerResumes/$(resumeId)).data.uploadedByUid == request.auth.uid
+          );
+        allow update: if isVerifiedEmployer()
+          && isValidId(resumeId)
+          && isValidId(chunkId)
+          && isValidBinaryChunk(incoming(), resumeId)
+          && incoming().ownerUid == existing().ownerUid
+          && (existing().ownerUid == request.auth.uid || isAdmin())
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedEmployer() && isValidId(resumeId) && isValidId(chunkId) && (
+          existing().ownerUid == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    match /resumeBankExtractions/{rowId} {
+      allow get: if isVerifiedEmployer() && isValidId(rowId);
+      allow list: if isVerifiedEmployer();
+      allow create: if isVerifiedEmployer()
+        && isValidId(rowId)
+        && isValidResumeBankExtraction(incoming())
+        && incoming().id == rowId
+        && incoming().extractedByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmployer()
+        && isValidId(rowId)
+        && isValidResumeBankExtraction(incoming())
+        && incoming().id == existing().id
+        && incoming().extractedByUid == existing().extractedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'applicantName', 'dateOfBirth', 'age', 'phoneNo',
+          'addressArea', 'addressCity', 'educationDegree', 'universityName',
+          'major', 'graduationYear', 'courses',
+          'skillsLanguage', 'skillsSoft', 'skillsSoftware', 'skillsTechnical',
+          'totalYearsExperience', 'latestJobTitle', 'companyName', 'startEndMonthYear',
+          'duties', 'achievements', 'aiProvider', 'aiModel', 'aiEffort',
+          'sourceSection', 'sourceResumeId', 'sourceFileName',
+          'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedEmployer() && isValidId(rowId) && (
+        existing().extractedByUid == request.auth.uid || isAdmin()
       );
     }
   }

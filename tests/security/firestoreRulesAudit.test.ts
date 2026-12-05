@@ -1,0 +1,78 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+describe('Firestore Security Rules Hardening & Parity Audit', () => {
+  const root = process.cwd();
+  const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf-8');
+  const draftRules = fs.readFileSync(path.join(root, 'DRAFT_firestore.rules'), 'utf-8');
+  const blueprintRaw = fs.readFileSync(path.join(root, 'firebase-blueprint.json'), 'utf-8');
+
+  it('keeps firestore.rules synchronized identically with DRAFT_firestore.rules', () => {
+    assert.equal(rules, draftRules);
+  });
+
+  it('enforces default-deny fallback and email verification helpers', () => {
+    assert.match(rules, /match \/{document=\*\*} \{\s*allow read, write: if false;/);
+    assert.match(rules, /function isVerifiedUser\(\)/);
+    assert.match(rules, /request\.auth\.token\.email_verified == true/);
+  });
+
+  it('enforces binary CV chunk storage, sharedWithUids employer isolation, and mediaAssets rules', () => {
+    assert.match(rules, /function isValidBinaryChunk\(data, parentId\)/);
+    assert.match(rules, /function isValidMediaAsset\(data\)/);
+    assert.match(rules, /match \/resumes\/\{resumeId\}[\s\S]*match \/fileChunks\/\{chunkId\}/);
+    assert.match(rules, /'sharedWithUids' in get\(\/databases\/\$\(database\)\/documents\/resumes\/\$\(resumeId\)\)\.data/);
+    assert.match(rules, /match \/mediaAssets\/\{assetId\}[\s\S]*match \/fileChunks\/\{chunkId\}/);
+  });
+
+  it('allows job applications to reference attached resumeId/file metadata without breaking employer stage updates', () => {
+    assert.match(rules, /function isValidJobApplication\(data\)[\s\S]*'resumeId', 'resumeFileName', 'hasStoredFile'/);
+    assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['status', 'updatedAt'\]\)/);
+  });
+
+  it('supports participant read-receipt resets and unread counters on messageThreads while keeping messages immutable', () => {
+    assert.match(rules, /'employerUnreadCount', 'candidateUnreadCount'/);
+    assert.match(rules, /incoming\(\)\.employerUnreadCount == 0/);
+    assert.match(rules, /incoming\(\)\.candidateUnreadCount == 0/);
+    assert.match(rules, /match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
+  });
+
+  it('documents new entities and paths in firebase-blueprint.json', () => {
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: Record<string, unknown>;
+      firestore: Record<string, unknown>;
+    };
+    assert.ok(blueprint.entities.BinaryChunk);
+    assert.ok(blueprint.entities.MediaAsset);
+    assert.ok(blueprint.entities.EmployerResume);
+    assert.ok(blueprint.entities.ResumeBankExtraction);
+    assert.ok(blueprint.firestore['/resumes/{resumeId}/fileChunks/{chunkId}']);
+    assert.ok(blueprint.firestore['/mediaAssets/{assetId}']);
+    assert.ok(blueprint.firestore['/mediaAssets/{assetId}/fileChunks/{chunkId}']);
+    assert.ok(blueprint.firestore['/employerResumes/{resumeId}']);
+    assert.ok(blueprint.firestore['/employerResumes/{resumeId}/fileChunks/{chunkId}']);
+    assert.ok(blueprint.firestore['/resumeBankExtractions/{rowId}']);
+  });
+
+  it('enforces verified employer/admin RBAC on Resume Bank collections and blocks suspended employers', () => {
+    assert.match(rules, /function isVerifiedEmployer\(\)[\s\S]*accountStatus != 'SUSPENDED'/);
+    assert.match(rules, /function isValidEmployerExperienceEntry\(entry\)/);
+    assert.match(rules, /entry\.start is string && entry\.start\.size\(\) <= 40/);
+    assert.match(rules, /function isValidEmployerResume\(data\)/);
+    assert.match(rules, /data\.experiences\.size\(\) <= 3/);
+    assert.match(rules, /data\.softwareSkills\.size\(\) <= 7/);
+    assert.match(
+      rules,
+      /data\.softwareSkills\.hasOnly\(\['None', 'Office', 'PDF', 'SharePoint', 'ERP', 'Shop Drawing', 'Planning'\]\)/
+    );
+    assert.match(rules, /data\.city in \['', 'Out of Cairo', 'Cairo', 'Giza'\]/);
+    assert.match(rules, /data\.englishLevel in \['', 'Basic', 'Good', 'Very Good', 'Fluent', 'Native'\]/);
+    assert.match(rules, /function isValidResumeBankExtraction\(data\)/);
+    assert.match(rules, /match \/employerResumes\/\{resumeId\}[\s\S]*allow update:[\s\S]*affectedKeys\(\)\.hasOnly\(\[[\s\S]*'softwareSkills', 'updatedAt'/);
+    assert.match(rules, /match \/employerResumes\/\{resumeId\}[\s\S]*match \/fileChunks\/\{chunkId\}/);
+    assert.match(rules, /match \/resumeBankExtractions\/\{rowId\}/);
+    assert.match(rules, /match \/resumes\/\{resumeId\}[\s\S]*allow list:[\s\S]*isVerifiedEmployer\(\)/);
+  });
+});

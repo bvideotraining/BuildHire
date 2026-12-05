@@ -4,13 +4,16 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   type Timestamp,
+  type Unsubscribe,
 } from 'firebase/firestore';
+import { shareResumeWithEmployer } from './resumesApi';
 import { SEED_JOBS, type SeedJob } from '../db/seedData';
 import {
   db,
@@ -123,6 +126,9 @@ export interface JobApplicationDoc {
   screeningAnswer: string;
   utmSource: string;
   status: ApplicationStatus;
+  resumeId?: string;
+  resumeFileName?: string;
+  hasStoredFile?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -755,6 +761,46 @@ export async function fetchEmployerApplications(jobOwnerUid: string): Promise<Jo
   }
 }
 
+export function subscribeMyApplications(
+  applicantUid: string,
+  onData: (apps: JobApplicationDoc[]) => void
+): Unsubscribe {
+  const path = `applications?applicantUid=${applicantUid}`;
+  const q = query(collection(db, 'applications'), where('applicantUid', '==', applicantUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as JobApplicationDoc), id: d.id }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeEmployerApplications(
+  jobOwnerUid: string,
+  onData: (apps: JobApplicationDoc[]) => void
+): Unsubscribe {
+  const path = `applications?jobOwnerUid=${jobOwnerUid}`;
+  const q = query(collection(db, 'applications'), where('jobOwnerUid', '==', jobOwnerUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as JobApplicationDoc), id: d.id }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export async function submitJobApplication(params: {
   job: JobDoc;
   applicantUid: string;
@@ -767,6 +813,9 @@ export async function submitJobApplication(params: {
   expectedSalary: number;
   screeningAnswer: string;
   utmSource: string;
+  resumeId?: string;
+  resumeFileName?: string;
+  hasStoredFile?: boolean;
 }): Promise<JobApplicationDoc> {
   const appId = sanitizeId(`app_${params.job.id}_${params.applicantUid}`);
   const path = `applications/${appId}`;
@@ -784,6 +833,10 @@ export async function submitJobApplication(params: {
     }
 
     const cleanApplicantEmail = (params.applicantEmail || '').trim().slice(0, 200);
+    const cleanResumeId = params.resumeId ? sanitizeId(params.resumeId) : '';
+    const cleanResumeFileName = (params.resumeFileName || '').trim().slice(0, 180);
+    const hasStoredFile = Boolean(cleanResumeId && params.hasStoredFile);
+
     const payload = {
       id: appId,
       jobId: params.job.id,
@@ -799,11 +852,18 @@ export async function submitJobApplication(params: {
       screeningAnswer: params.screeningAnswer.trim().slice(0, 400),
       utmSource: (params.utmSource || 'direct').trim().slice(0, 60),
       status: 'SUBMITTED' as ApplicationStatus,
+      ...(cleanResumeId ? { resumeId: cleanResumeId } : {}),
+      ...(cleanResumeFileName ? { resumeFileName: cleanResumeFileName } : {}),
+      ...(cleanResumeId ? { hasStoredFile } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
     await setDoc(ref, payload);
+    if (cleanResumeId && params.job.ownerUid && params.job.ownerUid !== 'seed-catalog') {
+      void shareResumeWithEmployer(cleanResumeId, params.job.ownerUid).catch(() => undefined);
+    }
+
     const createdApp: JobApplicationDoc = {
       ...payload,
       createdAt: undefined,
@@ -869,6 +929,33 @@ export async function updateApplicationStatus(
   }
 
   return null;
+}
+
+export async function bulkUpdateApplicationStatus(params: {
+  applications: JobApplicationDoc[];
+  status: ApplicationStatus;
+  actorUid: string;
+  actorName: string;
+  locale?: EmailLocale;
+}): Promise<{ updatedCount: number; skippedCount: number }> {
+  let updatedCount = 0;
+  let skippedCount = 0;
+
+  for (const app of params.applications) {
+    if (app.status === params.status) {
+      skippedCount++;
+      continue;
+    }
+    await updateApplicationStatus(app.id, params.status, {
+      application: app,
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      locale: params.locale,
+    });
+    updatedCount++;
+  }
+
+  return { updatedCount, skippedCount };
 }
 
 export async function withdrawMyApplication(applicationId: string): Promise<void> {

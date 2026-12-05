@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -11,6 +12,11 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
+import {
+  deleteResumeBinaryChunks,
+  uploadResumeBinaryFile,
+  type BinaryStorageMode,
+} from './binaryStorage';
 import {
   auth,
   db,
@@ -132,9 +138,14 @@ export interface ResumeVersionInput {
   educationText: string;
   atsScore: number;
   templateId?: string;
+  binaryStorageMode?: BinaryStorageMode;
+  binaryChunkCount?: number;
+  fileSha256?: string;
+  sharedWithUids?: string[];
+  sourceFile?: File;
 }
 
-export interface ResumeVersionDoc extends ResumeVersionInput {
+export interface ResumeVersionDoc extends Omit<ResumeVersionInput, 'sourceFile'> {
   id: string;
   ownerUid: string;
   createdAt?: Timestamp;
@@ -615,11 +626,38 @@ export async function saveResumeVersion(
     softSkillsText: cleanSoftSkills,
   });
 
+  let uploadedBinaryMeta: {
+    binaryStorageMode: BinaryStorageMode;
+    binaryChunkCount: number;
+    fileSha256: string;
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+  } | null = null;
+
+  if (input.sourceFile) {
+    const uploaded = await uploadResumeBinaryFile({
+      resumeId,
+      ownerUid,
+      file: input.sourceFile,
+    });
+    uploadedBinaryMeta = {
+      binaryStorageMode: uploaded.binaryStorageMode,
+      binaryChunkCount: uploaded.binaryChunkCount,
+      fileSha256: uploaded.fileSha256,
+      fileName: uploaded.fileName,
+      mimeType: uploaded.mimeType,
+      fileSizeBytes: uploaded.fileSizeBytes,
+    };
+  }
+
   const sanitizedFields = {
     versionName: cleanVersionName.length >= 2 ? cleanVersionName : 'BuildHire CV',
-    fileName: cleanFileName.length >= 2 ? cleanFileName : 'resume.txt',
-    mimeType: cleanMimeType.length >= 3 ? cleanMimeType : 'text/plain',
-    fileSizeBytes: Math.max(0, Math.min(5242880, Math.round(Number(input.fileSizeBytes) || 0))),
+    fileName: uploadedBinaryMeta?.fileName || (cleanFileName.length >= 2 ? cleanFileName : 'resume.txt'),
+    mimeType: uploadedBinaryMeta?.mimeType || (cleanMimeType.length >= 3 ? cleanMimeType : 'text/plain'),
+    fileSizeBytes:
+      uploadedBinaryMeta?.fileSizeBytes ??
+      Math.max(0, Math.min(5242880, Math.round(Number(input.fileSizeBytes) || 0))),
     virusScanStatus: input.virusScanStatus === 'PENDING' ? ('PENDING' as const) : ('CLEAN' as const),
     isPrimary: Boolean(input.isPrimary),
     fullName: (input.fullName.trim() || 'BuildHire Candidate').slice(0, 120),
@@ -646,6 +684,14 @@ export async function saveResumeVersion(
     educationText: input.educationText.trim().slice(0, 1500),
     atsScore: Math.max(0, Math.min(100, Math.round(Number(input.atsScore) || 0))),
     templateId: (input.templateId || 'BRANDED').trim().slice(0, 40) || 'BRANDED',
+    binaryStorageMode:
+      uploadedBinaryMeta?.binaryStorageMode ??
+      input.binaryStorageMode ??
+      ('none' as BinaryStorageMode),
+    binaryChunkCount:
+      uploadedBinaryMeta?.binaryChunkCount ??
+      Math.max(0, Math.min(64, Math.round(Number(input.binaryChunkCount) || 0))),
+    fileSha256: (uploadedBinaryMeta?.fileSha256 ?? input.fileSha256 ?? '').slice(0, 128),
   };
 
   try {
@@ -673,6 +719,7 @@ export async function saveResumeVersion(
         id: resumeId,
         ownerUid,
         ...sanitizedFields,
+        sharedWithUids: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -689,6 +736,7 @@ export async function saveResumeVersion(
         id: resumeId,
         ownerUid,
         ...sanitizedFields,
+        sharedWithUids: [],
       };
     }
 
@@ -720,6 +768,16 @@ export async function saveResumeVersion(
       educationText: sanitizedFields.educationText,
       atsScore: sanitizedFields.atsScore,
       templateId: sanitizedFields.templateId,
+      ...(uploadedBinaryMeta
+        ? {
+            fileName: sanitizedFields.fileName,
+            mimeType: sanitizedFields.mimeType,
+            fileSizeBytes: sanitizedFields.fileSizeBytes,
+            binaryStorageMode: sanitizedFields.binaryStorageMode,
+            binaryChunkCount: sanitizedFields.binaryChunkCount,
+            fileSha256: sanitizedFields.fileSha256,
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     });
 
@@ -742,6 +800,26 @@ export async function saveResumeVersion(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function shareResumeWithEmployer(
+  resumeId: string,
+  employerUid: string
+): Promise<void> {
+  const cleanResumeId = sanitizeId(resumeId);
+  const cleanEmployerUid = sanitizeId(employerUid);
+  if (!cleanResumeId || !cleanEmployerUid || cleanEmployerUid === 'seed-catalog') {
+    return;
+  }
+  const path = `resumes/${cleanResumeId}`;
+  try {
+    await updateDoc(doc(db, 'resumes', cleanResumeId), {
+      sharedWithUids: arrayUnion(cleanEmployerUid),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -773,6 +851,7 @@ export async function setPrimaryResume(ownerUid: string, targetResumeId: string)
 export async function deleteResumeVersion(resumeId: string): Promise<void> {
   const path = `resumes/${resumeId}`;
   try {
+    await deleteResumeBinaryChunks(resumeId).catch(() => undefined);
     await deleteDoc(doc(db, 'resumes', resumeId));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(PROFILE_UPDATED_EVENT));

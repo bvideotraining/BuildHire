@@ -7,11 +7,9 @@ import {
   Eye,
   FileCheck2,
   FileDown,
-  FileSpreadsheet,
   FileText,
   Linkedin,
   Loader2,
-  Plus,
   ShieldCheck,
   Sparkles,
   Star,
@@ -20,6 +18,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
+import { downloadResumeBinaryFile } from '../../lib/binaryStorage';
 import { useAuth } from '../../context/AuthContext';
 import { useSiteConfig } from '../../context/SiteConfigContext';
 import {
@@ -47,25 +46,16 @@ import {
 import {
   buildResumeFromLinkedInViaApi,
   deleteResumeVersion,
-  extractResumeToExcelViaApi,
-  fetchAiExtractionStatus,
   fetchMyResumes,
   formatEducationLines,
   formatExperienceLines,
   parseResumeViaApi,
   saveResumeVersion,
   setPrimaryResume,
-  type AiExtractionProviderStatus,
   type ParsedResumeProfile,
   type ResumeVersionDoc,
   type ResumeVersionInput,
 } from '../../lib/resumesApi';
-import {
-  exportResumeRowsToXlsx,
-  RESUME_EXCEL_COLUMNS,
-  type ExcelExtractionProviderPreference,
-  type ResumeExcelRowRecord,
-} from '../../lib/resumeExcelExport';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import type { ToastItem } from '../ui/feedback-data';
@@ -80,7 +70,7 @@ interface ResumeUploadZoneProps {
 }
 
 type AnalysisStep = 'idle' | 'validating' | 'scanning' | 'extracting' | 'ready' | 'error';
-type InputSourceMode = 'FILE' | 'LINKEDIN' | 'EXCEL';
+type InputSourceMode = 'FILE' | 'LINKEDIN';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -154,27 +144,7 @@ export function ResumeUploadZone({
     ResumeVersionInput | ResumeVersionDoc | null
   >(null);
   const [previewFromParsedDraft, setPreviewFromParsedDraft] = useState(false);
-
-  const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const lastUploadedFileRef = useRef<File | null>(null);
-  const [alsoExtractToExcel, setAlsoExtractToExcel] = useState(true);
-  const [excelProviderPref, setExcelProviderPref] =
-    useState<ExcelExtractionProviderPreference>('auto');
-  const [aiStatus, setAiStatus] = useState<AiExtractionProviderStatus | null>(null);
-  const [excelRows, setExcelRows] = useState<ResumeExcelRowRecord[]>([]);
-  const [extractingExcel, setExtractingExcel] = useState(false);
-  const [excelProgressLabel, setExcelProgressLabel] = useState<string | null>(null);
-  const [excelErrorMsg, setExcelErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void fetchAiExtractionStatus().then((status) => {
-      if (active) setAiStatus(status);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (!user?.uid) {
@@ -213,128 +183,6 @@ export function ResumeUploadZone({
     setExperienceDraft(formatExperienceLines(profile.experience));
     setEducationDraft(formatEducationLines(profile.education));
     setIsPrimaryDraft(savedResumes.length === 0);
-  };
-
-  const runExcelExtractionForFiles = async (files: File[]) => {
-    if (files.length === 0) return;
-    setExcelErrorMsg(null);
-    setExtractingExcel(true);
-
-    const addedRows: ResumeExcelRowRecord[] = [];
-    const failedFiles: string[] = [];
-
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      const lowerName = file.name.toLowerCase();
-      const validExt =
-        lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.txt');
-
-      if (!validExt || file.size === 0 || file.size > MAX_BYTES) {
-        failedFiles.push(
-          `${file.name} (${
-            !validExt ? 'unsupported format' : 'must be under 5 MB'
-          })`
-        );
-        continue;
-      }
-
-      setExcelProgressLabel(
-        lang === 'en'
-          ? `Extracting ${i + 1}/${files.length}: ${file.name}...`
-          : `جاري استخراج ${i + 1}/${files.length}: ${file.name}...`
-      );
-
-      try {
-        const res = await extractResumeToExcelViaApi(file, excelProviderPref);
-        addedRows.push(res.row);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : 'Extraction failed.';
-        failedFiles.push(`${file.name}: ${reason}`);
-      }
-    }
-
-    setExtractingExcel(false);
-    setExcelProgressLabel(null);
-
-    if (addedRows.length > 0) {
-      setExcelRows((prev) => [...prev, ...addedRows]);
-      const providersUsed = Array.from(
-        new Set(addedRows.map((r) => (r.provider === 'claude' ? 'Claude AI' : 'Gemini AI')))
-      ).join(' / ');
-      onPushToast({
-        tone: 'success',
-        title:
-          lang === 'en'
-            ? `Added ${addedRows.length} Resume Row${addedRows.length === 1 ? '' : 's'} to Live Excel`
-            : `تمت إضافة ${addedRows.length} سيرة إلى جدول Excel المباشر`,
-        message: `${providersUsed} · ${addedRows.map((r) => r.name || r.sourceFileName).join(', ')}`,
-      });
-    }
-
-    if (failedFiles.length > 0) {
-      const summary = failedFiles.join(' | ');
-      setExcelErrorMsg(summary);
-      if (addedRows.length === 0) {
-        onPushToast({
-          tone: 'warning',
-          title: lang === 'en' ? 'Excel Extraction Error' : 'تعذر الاستخراج إلى Excel',
-          message: summary,
-        });
-      }
-    }
-  };
-
-  const handleExcelFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(e.target.files ?? []);
-    if (selected.length > 0) {
-      void runExcelExtractionForFiles(selected);
-    }
-    e.target.value = '';
-  };
-
-  const handleUpdateExcelCell = (
-    rowId: string,
-    field: keyof Pick<
-      ResumeExcelRowRecord,
-      | 'name'
-      | 'age'
-      | 'areaCity'
-      | 'email'
-      | 'phone'
-      | 'education'
-      | 'professionalExperiences'
-      | 'skillsOrCompetencies'
-      | 'courses'
-      | 'certifications'
-      | 'language'
-    >,
-    value: string
-  ) => {
-    setExcelRows((prev) =>
-      prev.map((row) => (row.id === rowId ? { ...row, [field]: value } : row))
-    );
-  };
-
-  const handleRemoveExcelRow = (rowId: string) => {
-    setExcelRows((prev) => prev.filter((row) => row.id !== rowId));
-  };
-
-  const handleDownloadLiveExcel = () => {
-    if (excelRows.length === 0) return;
-    try {
-      const result = exportResumeRowsToXlsx(excelRows);
-      onPushToast({
-        tone: 'success',
-        title: lang === 'en' ? 'Excel File Downloaded' : 'تم تنزيل ملف Excel',
-        message: `${result.filename} · ${result.rowCount} ${result.rowCount === 1 ? 'row' : 'rows'}`,
-      });
-    } catch (err) {
-      onPushToast({
-        tone: 'warning',
-        title: lang === 'en' ? 'Excel Export Failed' : 'فشل تصدير Excel',
-        message: err instanceof Error ? err.message : 'Unable to generate .xlsx file.',
-      });
-    }
   };
 
   const processFile = async (file: File) => {
@@ -383,10 +231,6 @@ export function ResumeUploadZone({
         title: lang === 'en' ? 'CV Parsed by Gemini AI' : 'تم تحليل السيرة الذاتية بنجاح',
         message: `${response.parsedProfile.fullName} · ${response.parsedProfile.skills.length} skills`,
       });
-
-      if (alsoExtractToExcel) {
-        void runExcelExtractionForFiles([file]);
-      }
     } catch (err) {
       setStep('error');
       const message = err instanceof Error ? err.message : 'Resume parsing failed.';
@@ -402,11 +246,7 @@ export function ResumeUploadZone({
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     if (files.length > 0) {
-      if (inputSourceMode === 'EXCEL') {
-        void runExcelExtractionForFiles(files);
-      } else {
-        void processFile(files[0]);
-      }
+      void processFile(files[0]);
     }
     e.target.value = '';
   };
@@ -416,11 +256,7 @@ export function ResumeUploadZone({
     setDragActive(false);
     const files = Array.from(e.dataTransfer.files ?? []);
     if (files.length > 0) {
-      if (inputSourceMode === 'EXCEL') {
-        void runExcelExtractionForFiles(files);
-      } else {
-        void processFile(files[0]);
-      }
+      void processFile(files[0]);
     }
   };
 
@@ -438,11 +274,7 @@ export function ResumeUploadZone({
     const sampleFile = new File([SAMPLE_CONSTRUCTION_CV], 'sample-construction-engineer-cv.txt', {
       type: 'text/plain',
     });
-    if (inputSourceMode === 'EXCEL') {
-      void runExcelExtractionForFiles([sampleFile]);
-    } else {
-      void processFile(sampleFile);
-    }
+    void processFile(sampleFile);
   };
 
   const handleLoadSampleLinkedIn = () => {
@@ -526,6 +358,12 @@ export function ResumeUploadZone({
     templateOverride?: ResumePdfTemplate
   ): ResumeVersionInput | null => {
     if (!parsedProfile) return null;
+    const activeSourceFile =
+      inputSourceMode === 'FILE' &&
+      lastUploadedFileRef.current &&
+      lastUploadedFileRef.current.name === selectedFileMeta?.fileName
+        ? lastUploadedFileRef.current
+        : undefined;
     return {
       versionName: versionName.trim() || `${parsedProfile.fullName} CV`,
       fileName: selectedFileMeta?.fileName || 'resume.txt',
@@ -547,6 +385,7 @@ export function ResumeUploadZone({
       educationText: educationDraft,
       atsScore: 0,
       templateId: templateOverride || selectedTemplate,
+      ...(activeSourceFile ? { sourceFile: activeSourceFile } : {}),
     };
   };
 
@@ -753,8 +592,6 @@ export function ResumeUploadZone({
               <CardTitle className="flex items-center gap-2">
                 {inputSourceMode === 'LINKEDIN' ? (
                   <Linkedin className="h-4 w-4 text-primary" aria-hidden="true" />
-                ) : inputSourceMode === 'EXCEL' ? (
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 ) : (
                   <UploadCloud className="h-4 w-4 text-primary" aria-hidden="true" />
                 )}
@@ -763,21 +600,13 @@ export function ResumeUploadZone({
                     ? lang === 'en'
                       ? 'Build Resume from LinkedIn'
                       : 'بناء السيرة من لينكدإن'
-                    : inputSourceMode === 'EXCEL'
-                      ? lang === 'en'
-                        ? 'Extract Resume to Live Excel'
-                        : 'استخراج السيرة إلى جدول Excel'
-                      : lang === 'en'
-                        ? 'Resume Upload & AI Parser'
-                        : 'رفع السيرة الذاتية وتحليلها بالذكاء الاصطناعي'}
+                    : lang === 'en'
+                      ? 'Resume Upload & AI Parser'
+                      : 'رفع السيرة الذاتية وتحليلها بالذكاء الاصطناعي'}
                 </span>
               </CardTitle>
               <StatusMarker tone="featured">
-                {inputSourceMode === 'LINKEDIN'
-                  ? 'LinkedIn · AI'
-                  : inputSourceMode === 'EXCEL'
-                    ? 'Claude AI · XLSX'
-                    : 'PDF · DOCX · TXT'}
+                {inputSourceMode === 'LINKEDIN' ? 'LinkedIn · AI' : 'PDF · DOCX · TXT'}
               </StatusMarker>
             </div>
             <CardDescription>
@@ -785,13 +614,9 @@ export function ResumeUploadZone({
                 ? lang === 'en'
                   ? 'Import your LinkedIn profile URL or paste your About, Experience, Skills, and Education sections to build an ATS-ready BuildHire resume.'
                   : 'استورد رابط حسابك على لينكدإن أو الصق أقسام النبذة والخبرات والمهارات والتعليم لإنشاء سيرة ذاتية متوافقة مع ATS.'
-                : inputSourceMode === 'EXCEL'
-                  ? lang === 'en'
-                    ? 'Upload one or multiple CVs (.pdf, .docx, .txt) to extract 11 structured Excel columns live on the page using Claude AI (with automatic Gemini fallback if Anthropic secret is unset) and download .xlsx.'
-                    : 'ارفع سيرة ذاتية أو عدة سير لاستخراج 11 عموداً منظماً مباشرة في جدول Excel على الموقع عبر Claude AI وتنزيل ملف .xlsx.'
-                  : lang === 'en'
-                    ? 'Upload a CV up to 5 MB (including LinkedIn Save-to-PDF exports). BuildHire verifies the file signature and extracts structured JSON via AI.'
-                    : 'ارفع سيرة ذاتية حتى 5 ميجابايت (بما في ذلك ملفات PDF المصدرة من لينكدإن). تتحقق المنصة من سلامة الملف وتستخرج البيانات إلى JSON.'}
+                : lang === 'en'
+                  ? 'Upload a CV up to 5 MB (including LinkedIn Save-to-PDF exports). BuildHire verifies the file signature and extracts structured JSON via AI.'
+                  : 'ارفع سيرة ذاتية حتى 5 ميجابايت (بما في ذلك ملفات PDF المصدرة من لينكدإن). تتحقق المنصة من سلامة الملف وتستخرج البيانات إلى JSON.'}
             </CardDescription>
           </CardHeader>
 
@@ -799,7 +624,7 @@ export function ResumeUploadZone({
             <div
               role="tablist"
               aria-label={lang === 'en' ? 'Resume source' : 'مصدر السيرة الذاتية'}
-              className="grid grid-cols-3 gap-1.5 rounded-lg border border-border bg-secondary/50 p-1"
+              className="grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-secondary/50 p-1"
             >
               <button
                 type="button"
@@ -817,23 +642,6 @@ export function ResumeUploadZone({
               >
                 <UploadCloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">{lang === 'en' ? 'Upload CV' : 'رفع ملف'}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={inputSourceMode === 'EXCEL'}
-                onClick={() => {
-                  setInputSourceMode('EXCEL');
-                  setErrorMsg(null);
-                }}
-                className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
-                  inputSourceMode === 'EXCEL'
-                    ? 'bg-card text-foreground shadow-sm border border-border'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{lang === 'en' ? 'Live Excel (AI)' : 'جدول Excel'}</span>
               </button>
               <button
                 type="button"
@@ -898,36 +706,6 @@ export function ResumeUploadZone({
                   </p>
                 </div>
 
-                <div className="space-y-2 rounded-lg border border-border bg-secondary/30 px-3 py-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Checkbox
-                      id="also-extract-excel"
-                      checked={alsoExtractToExcel}
-                      onChange={setAlsoExtractToExcel}
-                      label={
-                        lang === 'en'
-                          ? 'Also extract resume to Live Excel table (11 columns)'
-                          : 'استخراج السيرة أيضاً إلى جدول Excel المباشر (11 عموداً)'
-                      }
-                    />
-                    {lastUploadedFileRef.current && !extractingExcel && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        type="button"
-                        onClick={() => {
-                          if (lastUploadedFileRef.current) {
-                            void runExcelExtractionForFiles([lastUploadedFileRef.current]);
-                          }
-                        }}
-                      >
-                        <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{lang === 'en' ? 'Extract Uploaded File to Excel' : 'استخراج الملف إلى Excel'}</span>
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5">
                   <span className="text-xs text-muted-foreground">
                     {lang === 'en' ? 'Need a construction CV to test?' : 'تحتاج سيرة تجريبية للاختبار؟'}
@@ -949,133 +727,6 @@ export function ResumeUploadZone({
                   </div>
                 </div>
               </>
-            ) : inputSourceMode === 'EXCEL' ? (
-              <div className="space-y-3">
-                <div className="space-y-1.5 rounded-lg border border-border bg-secondary/30 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="excel-ai-provider">
-                      {lang === 'en' ? 'AI Extraction Engine' : 'محرك الاستخراج بالذكاء الاصطناعي'}
-                    </Label>
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {aiStatus?.anthropicConfigured
-                        ? lang === 'en'
-                          ? `Claude Ready (${aiStatus.anthropicModel})`
-                          : `Claude جاهز (${aiStatus.anthropicModel})`
-                        : lang === 'en'
-                          ? 'Auto uses Gemini until ANTHROPIC_API_KEY is set'
-                          : 'الوضع التلقائي يستخدم Gemini حتى تفعيل مفتاح Claude'}
-                    </span>
-                  </div>
-                  <Select
-                    id="excel-ai-provider"
-                    value={excelProviderPref}
-                    onChange={(e) =>
-                      setExcelProviderPref(e.target.value as ExcelExtractionProviderPreference)
-                    }
-                  >
-                    <option value="auto">
-                      {lang === 'en'
-                        ? 'Auto (Claude AI primary, Gemini fallback)'
-                        : 'تلقائي (Claude AI أولاً ثم Gemini)'}
-                    </option>
-                    <option value="claude">
-                      {lang === 'en'
-                        ? 'Claude AI (Anthropic API — requires ANTHROPIC_API_KEY)'
-                        : 'Claude AI (يتطلب ANTHROPIC_API_KEY على الخادم)'}
-                    </option>
-                    <option value="gemini">
-                      {lang === 'en' ? 'Gemini AI (Built-in fallback)' : 'Gemini AI'}
-                    </option>
-                  </Select>
-                </div>
-
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => excelFileInputRef.current?.click()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      excelFileInputRef.current?.click();
-                    }
-                  }}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragActive(true);
-                  }}
-                  onDragLeave={() => setDragActive(false)}
-                  onDrop={handleDrop}
-                  className={`cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition-colors ${
-                    dragActive
-                      ? 'border-emerald-600 bg-emerald-500/5'
-                      : 'border-border bg-secondary/40 hover:border-emerald-600/60'
-                  }`}
-                >
-                  <input
-                    ref={excelFileInputRef}
-                    type="file"
-                    multiple
-                    accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
-                    className="hidden"
-                    onChange={handleExcelFileInputChange}
-                  />
-                  <FileSpreadsheet
-                    className="mx-auto h-8 w-8 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
-                  <p className="mt-3 text-sm font-semibold text-foreground">
-                    {lang === 'en'
-                      ? 'Upload 1 or more Resumes (.pdf, .docx, .txt) to extract into Excel'
-                      : 'ارفع سيرة ذاتية أو عدة سير للاستخراج المباشر إلى جدول Excel'}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {lang === 'en'
-                      ? 'Extracts Name, Age (DOB/Grad Year), Area/City, Email, Phone, Education, Experiences, Skills, Courses, Certifications & Language'
-                      : 'يستخرج الاسم، العمر (من الميلاد أو التخرج)، المنطقة، البريد، الهاتف، التعليم، الخبرات، المهارات، الدورات، الشهادات، واللغات'}
-                  </p>
-                </div>
-
-                {excelProgressLabel && (
-                  <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-foreground">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
-                    <span>{excelProgressLabel}</span>
-                  </div>
-                )}
-
-                {excelErrorMsg && (
-                  <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{excelErrorMsg}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5">
-                  <span className="text-xs text-muted-foreground">
-                    {lang === 'en'
-                      ? 'Test live 11-column extraction immediately:'
-                      : 'اختبر استخراج الـ 11 عموداً الآن:'}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={extractingExcel}
-                      onClick={handleAnalyzeSampleFile}
-                    >
-                      {extractingExcel ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {lang === 'en'
-                          ? 'Extract Sample CV to Excel'
-                          : 'استخراج نموذج إلى Excel'}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
-              </div>
             ) : (
               <div className="space-y-3 rounded-xl border border-border bg-secondary/30 p-4">
                 <div className="space-y-1.5">
@@ -1186,50 +837,48 @@ export function ResumeUploadZone({
               </div>
             )}
 
-            {inputSourceMode !== 'EXCEL' && (
-              <div className="space-y-2 rounded-lg border border-border bg-card p-3.5">
-                <p className="text-xs font-semibold text-foreground">
-                  {lang === 'en' ? 'Analysis Pipeline Status' : 'مراحل فحص وتحليل الملف'}
-                </p>
-                <div className="space-y-1.5">
-                  {pipelineSteps.map((item) => (
-                    <div key={item.key} className="flex items-center justify-between text-xs">
-                      <span className={item.done || item.active ? 'font-medium text-foreground' : 'text-muted-foreground'}>
-                        {item.label}
-                      </span>
-                      {item.active ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
-                      ) : item.done ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground">
-                          {lang === 'en' ? 'Pending' : 'قيد الانتظار'}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {selectedFileMeta && step === 'ready' && (
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground tabular-nums">
-                    <span className="flex items-center gap-1.5">
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                      <span>
-                        {selectedFileMeta.fileName} · {Math.max(1, Math.round(selectedFileMeta.scannedBytes / 1024))} KB
-                      </span>
+            <div className="space-y-2 rounded-lg border border-border bg-card p-3.5">
+              <p className="text-xs font-semibold text-foreground">
+                {lang === 'en' ? 'Analysis Pipeline Status' : 'مراحل فحص وتحليل الملف'}
+              </p>
+              <div className="space-y-1.5">
+                {pipelineSteps.map((item) => (
+                  <div key={item.key} className="flex items-center justify-between text-xs">
+                    <span className={item.done || item.active ? 'font-medium text-foreground' : 'text-muted-foreground'}>
+                      {item.label}
                     </span>
-                    <StatusMarker tone="verified">CLEAN · {selectedFileMeta.model}</StatusMarker>
+                    {item.active ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
+                    ) : item.done ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">
+                        {lang === 'en' ? 'Pending' : 'قيد الانتظار'}
+                      </span>
+                    )}
                   </div>
-                )}
-
-                {errorMsg && (
-                  <div className="mt-2 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{errorMsg}</span>
-                  </div>
-                )}
+                ))}
               </div>
-            )}
+
+              {selectedFileMeta && step === 'ready' && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground tabular-nums">
+                  <span className="flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>
+                      {selectedFileMeta.fileName} · {Math.max(1, Math.round(selectedFileMeta.scannedBytes / 1024))} KB
+                    </span>
+                  </span>
+                  <StatusMarker tone="verified">CLEAN · {selectedFileMeta.model}</StatusMarker>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div className="mt-2 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+            </div>
           </CardContent>
         </Card>
 
@@ -1609,308 +1258,6 @@ export function ResumeUploadZone({
         </Card>
       </div>
 
-      {(inputSourceMode === 'EXCEL' || excelRows.length > 0 || extractingExcel) && (
-        <Card className="border-emerald-500/30">
-          <CardHeader>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
-                <CardTitle className="flex flex-wrap items-center gap-2">
-                  <FileSpreadsheet
-                    className="h-4 w-4 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {lang === 'en'
-                      ? 'Live Resume-to-Excel Extraction Sheet'
-                      : 'جدول استخراج السير الذاتية المباشر (Excel)'}
-                  </span>
-                  <StatusMarker tone="verified">
-                    {excelRows.length} {lang === 'en' ? 'Rows' : 'صفوف'}
-                  </StatusMarker>
-                </CardTitle>
-                <CardDescription>
-                  {lang === 'en'
-                    ? 'Live 11-column Excel table extracted via Claude AI (or Gemini fallback). Edit any cell directly on screen before downloading .xlsx.'
-                    : 'جدول Excel مباشر من 11 عموداً مستخرج بالذكاء الاصطناعي. يمكنك تعديل أي خلية مباشرة قبل تنزيل ملف .xlsx.'}
-                </CardDescription>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  id="live-excel-add-files"
-                  type="file"
-                  multiple
-                  accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
-                  className="hidden"
-                  onChange={handleExcelFileInputChange}
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={extractingExcel}
-                  onClick={() => document.getElementById('live-excel-add-files')?.click()}
-                  className="whitespace-nowrap shrink-0"
-                >
-                  {extractingExcel ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>{lang === 'en' ? 'Add CV to Excel' : 'إضافة سيرة للجدول'}</span>
-                </Button>
-                {excelRows.length > 0 && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={extractingExcel}
-                      onClick={() => setExcelRows([])}
-                      className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{lang === 'en' ? 'Clear Sheet' : 'مسح الجدول'}</span>
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={handleDownloadLiveExcel}
-                      className="whitespace-nowrap shrink-0 bg-emerald-600 text-white hover:bg-emerald-700"
-                    >
-                      <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{lang === 'en' ? 'Download Excel (.xlsx)' : 'تنزيل Excel (.xlsx)'}</span>
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="space-y-3">
-            {extractingExcel && excelProgressLabel && (
-              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs text-foreground">
-                <Loader2
-                  className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
-                <span>{excelProgressLabel}</span>
-              </div>
-            )}
-
-            {excelRows.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-border bg-secondary/20 p-6 text-center text-xs text-muted-foreground">
-                {lang === 'en'
-                  ? 'Upload any .pdf, .docx, or .txt resume above (or click "Extract Sample CV to Excel") to populate the 11-column live Excel table.'
-                  : 'ارفع أي سيرة ذاتية (PDF أو DOCX أو TXT) أعلاه لتعبئة جدول Excel المباشر المكون من 11 عموداً.'}
-              </div>
-            ) : (
-              <div className="overflow-x-auto rounded-lg border border-border">
-                <table className="w-full min-w-[1680px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-border bg-secondary/70 text-[11px] font-semibold text-foreground">
-                      <th className="w-10 border-r border-border px-2.5 py-2.5 text-center">#</th>
-                      <th className="min-w-[170px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[0]}
-                      </th>
-                      <th className="min-w-[170px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[1]}
-                      </th>
-                      <th className="min-w-[150px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[2]}
-                      </th>
-                      <th className="min-w-[190px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[3]}
-                      </th>
-                      <th className="min-w-[140px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[4]}
-                      </th>
-                      <th className="min-w-[260px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[5]}
-                      </th>
-                      <th className="min-w-[340px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[6]}
-                      </th>
-                      <th className="min-w-[240px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[7]}
-                      </th>
-                      <th className="min-w-[190px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[8]}
-                      </th>
-                      <th className="min-w-[200px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[9]}
-                      </th>
-                      <th className="min-w-[150px] border-r border-border px-2.5 py-2.5">
-                        {RESUME_EXCEL_COLUMNS[10]}
-                      </th>
-                      <th className="w-24 px-2.5 py-2.5 text-center">
-                        {lang === 'en' ? 'Source' : 'المصدر'}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border bg-card">
-                    {excelRows.map((row, idx) => (
-                      <tr key={row.id} className="align-top hover:bg-secondary/20">
-                        <td className="border-r border-border px-2 py-2 text-center font-mono text-[11px] text-muted-foreground tabular-nums">
-                          {idx + 1}
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Input
-                            aria-label={`${RESUME_EXCEL_COLUMNS[0]} row ${idx + 1}`}
-                            value={row.name}
-                            onChange={(e) => handleUpdateExcelCell(row.id, 'name', e.target.value)}
-                            className="h-8 text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Input
-                            aria-label={`${RESUME_EXCEL_COLUMNS[1]} row ${idx + 1}`}
-                            value={row.age}
-                            placeholder={lang === 'en' ? 'e.g. 31' : 'مثال: 31'}
-                            onChange={(e) => handleUpdateExcelCell(row.id, 'age', e.target.value)}
-                            className="h-8 text-xs"
-                          />
-                          <p
-                            className="mt-1 px-1 text-[10px] text-muted-foreground"
-                            title={row.ageBasisNote}
-                          >
-                            {row.ageBasisNote}
-                          </p>
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Input
-                            aria-label={`${RESUME_EXCEL_COLUMNS[2]} row ${idx + 1}`}
-                            value={row.areaCity}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(row.id, 'areaCity', e.target.value)
-                            }
-                            className="h-8 text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Input
-                            aria-label={`${RESUME_EXCEL_COLUMNS[3]} row ${idx + 1}`}
-                            dir="ltr"
-                            value={row.email}
-                            onChange={(e) => handleUpdateExcelCell(row.id, 'email', e.target.value)}
-                            className="h-8 text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Input
-                            aria-label={`${RESUME_EXCEL_COLUMNS[4]} row ${idx + 1}`}
-                            dir="ltr"
-                            value={row.phone}
-                            onChange={(e) => handleUpdateExcelCell(row.id, 'phone', e.target.value)}
-                            className="h-8 text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Textarea
-                            aria-label={`${RESUME_EXCEL_COLUMNS[5]} row ${idx + 1}`}
-                            rows={3}
-                            value={row.education}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(row.id, 'education', e.target.value)
-                            }
-                            className="min-h-[72px] text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Textarea
-                            aria-label={`${RESUME_EXCEL_COLUMNS[6]} row ${idx + 1}`}
-                            rows={3}
-                            value={row.professionalExperiences}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(
-                                row.id,
-                                'professionalExperiences',
-                                e.target.value
-                              )
-                            }
-                            className="min-h-[72px] text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Textarea
-                            aria-label={`${RESUME_EXCEL_COLUMNS[7]} row ${idx + 1}`}
-                            rows={3}
-                            value={row.skillsOrCompetencies}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(row.id, 'skillsOrCompetencies', e.target.value)
-                            }
-                            className="min-h-[72px] text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Textarea
-                            aria-label={`${RESUME_EXCEL_COLUMNS[8]} row ${idx + 1}`}
-                            rows={3}
-                            value={row.courses}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(row.id, 'courses', e.target.value)
-                            }
-                            className="min-h-[72px] text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Textarea
-                            aria-label={`${RESUME_EXCEL_COLUMNS[9]} row ${idx + 1}`}
-                            rows={3}
-                            value={row.certifications}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(row.id, 'certifications', e.target.value)
-                            }
-                            className="min-h-[72px] text-xs"
-                          />
-                        </td>
-                        <td className="border-r border-border p-1.5">
-                          <Textarea
-                            aria-label={`${RESUME_EXCEL_COLUMNS[10]} row ${idx + 1}`}
-                            rows={3}
-                            value={row.language}
-                            onChange={(e) =>
-                              handleUpdateExcelCell(row.id, 'language', e.target.value)
-                            }
-                            className="min-h-[72px] text-xs"
-                          />
-                        </td>
-                        <td className="p-2 text-center">
-                          <div className="flex flex-col items-center gap-1.5">
-                            <span
-                              className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                                row.provider === 'claude'
-                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                  : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                              }`}
-                              title={row.model}
-                            >
-                              {row.provider === 'claude' ? 'Claude' : 'Gemini'}
-                            </span>
-                            <span
-                              className="max-w-[78px] truncate text-[10px] text-muted-foreground"
-                              title={row.sourceFileName}
-                            >
-                              {row.sourceFileName}
-                            </span>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              aria-label={lang === 'en' ? 'Remove row' : 'حذف الصف'}
-                              onClick={() => handleRemoveExcelRow(row.id)}
-                              className="h-7 px-2 text-destructive hover:text-destructive"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
@@ -1948,8 +1295,13 @@ export function ResumeUploadZone({
                       <p className="font-display text-sm font-semibold text-foreground">
                         {item.versionName}
                       </p>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <StatusMarker tone="verified">{item.virusScanStatus}</StatusMarker>
+                        {item.binaryStorageMode === 'firestore-chunks' && (item.binaryChunkCount ?? 0) > 0 && (
+                          <StatusMarker tone="featured">
+                            {lang === 'en' ? 'Original File' : 'ملف أصلي'}
+                          </StatusMarker>
+                        )}
                         {item.isPrimary && (
                           <StatusMarker tone="featured">
                             <Star className="h-3 w-3" aria-hidden="true" />
@@ -1985,6 +1337,35 @@ export function ResumeUploadZone({
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{lang === 'en' ? 'Preview PDF' : 'معاينة PDF'}</span>
                     </Button>
+                    {item.binaryStorageMode === 'firestore-chunks' && (item.binaryChunkCount ?? 0) > 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          try {
+                            const res = await downloadResumeBinaryFile({
+                              resumeId: item.id,
+                              fileName: item.fileName,
+                              mimeType: item.mimeType,
+                            });
+                            onPushToast({
+                              tone: 'success',
+                              title: lang === 'en' ? 'Original CV Downloaded' : 'تم تنزيل الملف الأصلي',
+                              message: `${res.fileName} (${Math.max(1, Math.round(res.sizeBytes / 1024))} KB)`,
+                            });
+                          } catch (err) {
+                            onPushToast({
+                              tone: 'warning',
+                              title: lang === 'en' ? 'Download Failed' : 'تعذر التنزيل',
+                              message: err instanceof Error ? err.message : 'Unable to download CV file.',
+                            });
+                          }
+                        }}
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Download Original' : 'تنزيل الملف الأصلي'}</span>
+                      </Button>
+                    )}
                     {!item.isPrimary && (
                       <Button
                         size="sm"

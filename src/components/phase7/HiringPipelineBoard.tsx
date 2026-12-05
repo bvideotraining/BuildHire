@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Download,
   Kanban,
   MessageSquare,
 } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import { useAuth } from '../../context/AuthContext';
+import { downloadResumeBinaryFile } from '../../lib/binaryStorage';
 import {
-  fetchEmployerApplications,
+  bulkUpdateApplicationStatus,
+  subscribeEmployerApplications,
   updateApplicationStatus,
   type ApplicationStatus,
   type JobApplicationDoc,
@@ -17,7 +20,7 @@ import { ProtectedRoute } from '../phase4/ProtectedRoute';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import type { ToastItem } from '../ui/feedback-data';
-import { Select } from '../ui/form-controls';
+import { Checkbox, Select } from '../ui/form-controls';
 
 interface HiringPipelineBoardProps {
   lang: Lang;
@@ -54,26 +57,23 @@ function HiringPipelineInner({
   const [loading, setLoading] = useState(true);
   const [stageFilter, setStageFilter] = useState<'ALL' | ApplicationStatus>('ALL');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkTarget, setBulkTarget] = useState<ApplicationStatus>('SHORTLISTED');
+  const [applyingBulk, setApplyingBulk] = useState(false);
 
   useEffect(() => {
     if (!user?.uid) return;
-    let active = true;
     setLoading(true);
-    fetchEmployerApplications(user.uid)
-      .then((list) => {
-        if (active) setApplications(list);
-      })
-      .catch(() => {
-        // Handled cleanly
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
+    return subscribeEmployerApplications(user.uid, (list) => {
+      setApplications(list);
+      setLoading(false);
+    });
   }, [user?.uid]);
+
+  useEffect(() => {
+    const valid = new Set(applications.map((a) => a.id));
+    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [applications]);
 
   const stageCounts = useMemo(() => {
     const counts = new Map<ApplicationStatus, number>();
@@ -225,42 +225,164 @@ function HiringPipelineInner({
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
               {lang === 'en'
-                ? 'Publish a job in Phase 05 and submit a candidate application (or invite talent above) to manage applicants through Shortlisted, Interview, and Hired.'
-                : 'انشر وظيفة في المرحلة الخامسة وقدّم طلباً أو ادعُ مرشحاً لإدارة مراحل الفرز والمقابلة والتعيين.'}
+                ? 'Publish a job in Jobs & Sharing and submit a candidate application (or invite talent above) to manage applicants through Shortlisted, Interview, and Hired.'
+                : 'انشر وظيفة في سوق الوظائف وقدّم طلباً أو ادعُ مرشحاً لإدارة مراحل الفرز والمقابلة والتعيين.'}
             </p>
           </div>
         ) : (
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const visible = filteredApps.map((a) => a.id);
+                    const allSelected =
+                      visible.length > 0 && visible.every((id) => selectedIds.includes(id));
+                    setSelectedIds(allSelected ? [] : visible);
+                  }}
+                >
+                  {filteredApps.length > 0 &&
+                  filteredApps.every((a) => selectedIds.includes(a.id))
+                    ? lang === 'en'
+                      ? 'Clear Selection'
+                      : 'إلغاء التحديد'
+                    : lang === 'en'
+                      ? `Select Visible (${filteredApps.length})`
+                      : `تحديد الظاهر (${filteredApps.length})`}
+                </Button>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {selectedIds.length} {lang === 'en' ? 'selected' : 'محدد'}
+                </span>
+              </div>
+
+              {selectedIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    inputSize="sm"
+                    value={bulkTarget}
+                    onChange={(e) => setBulkTarget(e.target.value as ApplicationStatus)}
+                  >
+                    {PIPELINE_STAGES.map((st) => (
+                      <option key={st.status} value={st.status}>
+                        {st[lang]}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button
+                    size="sm"
+                    disabled={applyingBulk}
+                    onClick={async () => {
+                      if (!user?.uid) return;
+                      const chosen = applications.filter((a) => selectedIds.includes(a.id));
+                      if (chosen.length === 0) return;
+                      setApplyingBulk(true);
+                      try {
+                        const res = await bulkUpdateApplicationStatus({
+                          applications: chosen,
+                          status: bulkTarget,
+                          actorUid: user.uid,
+                          actorName:
+                            userDoc?.displayName || user.displayName || user.email || 'Employer',
+                          locale: lang,
+                        });
+                        setSelectedIds([]);
+                        onPushToast({
+                          tone: 'success',
+                          title: lang === 'en' ? 'Bulk Pipeline Updated' : 'تم تحديث المراحل جماعياً',
+                          message: `${res.updatedCount} ${lang === 'en' ? 'moved to' : 'نُقل إلى'} ${bulkTarget}`,
+                        });
+                      } finally {
+                        setApplyingBulk(false);
+                      }
+                    }}
+                  >
+                    {lang === 'en' ? 'Apply to Selected' : 'تطبيق على المحدد'}
+                  </Button>
+                </div>
+              )}
+            </div>
+
             {filteredApps.map((app) => {
               const stageMeta =
                 PIPELINE_STAGES.find((s) => s.status === app.status) || PIPELINE_STAGES[0];
+              const checked = selectedIds.includes(app.id);
               return (
                 <div
                   key={app.id}
-                  className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-secondary/20 p-4 md:flex-row md:items-center"
+                  className={`flex flex-col justify-between gap-4 rounded-xl border p-4 md:flex-row md:items-center ${
+                    checked ? 'border-primary bg-primary/5' : 'border-border bg-secondary/20'
+                  }`}
                 >
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-display text-sm font-semibold text-foreground">
-                        {app.applicantName}
-                      </p>
-                      <StatusMarker tone={stageMeta.tone}>{stageMeta[lang]}</StatusMarker>
+                  <div className="flex items-start gap-2.5">
+                    <div className="pt-1">
+                      <Checkbox
+                        ariaLabel={`Select ${app.applicantName}`}
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedIds((prev) =>
+                            prev.includes(app.id)
+                              ? prev.filter((id) => id !== app.id)
+                              : [...prev, app.id]
+                          )
+                        }
+                      />
                     </div>
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {app.jobTitle} · {app.applicantSpecialization} · ${app.expectedSalary} · UTM:{' '}
-                      {app.utmSource}
-                    </p>
-                    {app.screeningAnswer && (
-                      <p className="text-xs text-foreground">
-                        <span className="font-semibold">
-                          {lang === 'en' ? 'Screening: ' : 'إجابة الفرز: '}
-                        </span>
-                        {app.screeningAnswer}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-display text-sm font-semibold text-foreground">
+                          {app.applicantName}
+                        </p>
+                        <StatusMarker tone={stageMeta.tone}>{stageMeta[lang]}</StatusMarker>
+                      </div>
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {app.jobTitle} · {app.applicantSpecialization} · {app.expectedSalary.toLocaleString()} L.E. · UTM:{' '}
+                        {app.utmSource}
                       </p>
-                    )}
+                      {app.screeningAnswer && (
+                        <p className="text-xs text-foreground">
+                          <span className="font-semibold">
+                            {lang === 'en' ? 'Screening: ' : 'إجابة الفرز: '}
+                          </span>
+                          {app.screeningAnswer}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {app.resumeId && app.hasStoredFile && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          if (!app.resumeId) return;
+                          try {
+                            const res = await downloadResumeBinaryFile({
+                              resumeId: app.resumeId,
+                              fileName: app.resumeFileName,
+                            });
+                            onPushToast({
+                              tone: 'success',
+                              title: lang === 'en' ? 'CV Downloaded' : 'تم تنزيل السيرة',
+                              message: res.fileName,
+                            });
+                          } catch (err) {
+                            onPushToast({
+                              tone: 'warning',
+                              title: lang === 'en' ? 'Download Failed' : 'فشل التنزيل',
+                              message:
+                                err instanceof Error ? err.message : 'Unable to download CV.',
+                            });
+                          }
+                        }}
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Download CV' : 'تنزيل CV'}</span>
+                      </Button>
+                    )}
+
                     <Select
                       inputSize="sm"
                       aria-label={lang === 'en' ? 'Update hiring stage' : 'تغيير مرحلة التوظيف'}

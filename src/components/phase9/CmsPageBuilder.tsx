@@ -758,6 +758,7 @@ export function CmsPageBuilder({
                               <option value="phase5">Jobs & Sharing</option>
                               <option value="phase4">Auth & Onboarding</option>
                               <option value="phase6">Resumes & Ats</option>
+                              <option value="resume-bank">Resume Bank</option>
                               <option value="phase8">Assessments</option>
                               <option value="blog">Blog</option>
                             </Select>

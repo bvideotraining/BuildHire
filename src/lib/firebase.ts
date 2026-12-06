@@ -22,6 +22,7 @@ import {
   getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -40,6 +41,12 @@ import {
   SEED_SKILLS,
   SEED_TESTS,
 } from '../db/seedData';
+import { SEED_TALENT } from '../db/seedTalent';
+import {
+  generateDefaultProfileSlug,
+  resolvePublicProfileThemeId,
+  sanitizeCustomProfileSlug,
+} from './publicProfile';
 import type { Lang } from '../data/productPlan';
 import {
   formatStructuredExperienceText,
@@ -292,6 +299,10 @@ export interface SeekerProfileInput {
   technicalSkillsText?: string;
   detailedResumeId?: string;
   resumeTemplateId?: string;
+  profileSlug?: string;
+  profileThemeId?: string;
+  defaultExpectedSalary?: number;
+  defaultCoverPitch?: string;
 }
 
 export interface SeekerProfileDoc extends SeekerProfileInput {
@@ -782,6 +793,139 @@ export async function getSeekerProfile(uid: string): Promise<SeekerProfileDoc | 
   }
 }
 
+export async function isProfileSlugAvailable(
+  rawSlug: string,
+  excludeUid?: string
+): Promise<boolean> {
+  const cleanSlug = sanitizeCustomProfileSlug(rawSlug);
+  if (!cleanSlug) return false;
+  try {
+    const q = query(
+      collection(db, 'seekerProfiles'),
+      where('profileSlug', '==', cleanSlug),
+      where('privacy', '==', 'PUBLIC'),
+      limit(2)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.every((d) => (d.data() as SeekerProfileDoc).uid === excludeUid || d.id === excludeUid);
+  } catch {
+    return true;
+  }
+}
+
+export async function getPublicSeekerProfileBySlugOrUid(
+  slugOrUid: string,
+  options?: { currentUid?: string | null; isEmployerOrAdmin?: boolean }
+): Promise<{
+  profile: SeekerProfileDoc | null;
+  visibilityStatus: 'FOUND' | 'NOT_FOUND' | 'RESTRICTED';
+}> {
+  const rawTarget = slugOrUid.trim();
+  if (!rawTarget) {
+    return { profile: null, visibilityStatus: 'NOT_FOUND' };
+  }
+  const cleanSlug = sanitizeCustomProfileSlug(rawTarget) || rawTarget.toLowerCase();
+
+  // 1. If the viewer is signed in, check if they own this slug/uid first so private/HIDDEN preview works.
+  if (options?.currentUid) {
+    try {
+      const ownSnap = await getDoc(doc(db, 'seekerProfiles', options.currentUid));
+      if (ownSnap.exists()) {
+        const ownData = ownSnap.data() as SeekerProfileDoc;
+        const ownEffectiveSlug =
+          sanitizeCustomProfileSlug(ownData.profileSlug) ||
+          generateDefaultProfileSlug(ownData.displayName, ownData.uid);
+        if (
+          options.currentUid === rawTarget ||
+          ownData.uid === rawTarget ||
+          ownEffectiveSlug === cleanSlug ||
+          ownData.profileSlug === cleanSlug
+        ) {
+          return { profile: { ...ownData, uid: ownData.uid || ownSnap.id }, visibilityStatus: 'FOUND' };
+        }
+      }
+    } catch {
+      // Fall through to public/employer lookup
+    }
+  }
+
+  // 2. Public profile slug query (open to everyone including guests)
+  try {
+    const publicBySlug = query(
+      collection(db, 'seekerProfiles'),
+      where('profileSlug', '==', cleanSlug),
+      where('privacy', '==', 'PUBLIC'),
+      limit(1)
+    );
+    const snap = await getDocs(publicBySlug);
+    if (!snap.empty) {
+      const docSnap = snap.docs[0];
+      const data = docSnap.data() as SeekerProfileDoc;
+      return { profile: { ...data, uid: data.uid || docSnap.id }, visibilityStatus: 'FOUND' };
+    }
+  } catch {
+    // Continue fallback checks
+  }
+
+  // 3. Verified Employer/Admin query for EMPLOYERS_ONLY profiles by slug
+  if (options?.isEmployerOrAdmin) {
+    try {
+      const empBySlug = query(
+        collection(db, 'seekerProfiles'),
+        where('profileSlug', '==', cleanSlug),
+        where('privacy', '==', 'EMPLOYERS_ONLY'),
+        limit(1)
+      );
+      const snap = await getDocs(empBySlug);
+      if (!snap.empty) {
+        const docSnap = snap.docs[0];
+        const data = docSnap.data() as SeekerProfileDoc;
+        return { profile: { ...data, uid: data.uid || docSnap.id }, visibilityStatus: 'FOUND' };
+      }
+    } catch {
+      // Continue
+    }
+  }
+
+  // 4. Direct UID lookup (works if URL used ?profile=<uid> instead of ?profile=<slug>)
+  if (/^[a-zA-Z0-9_-]{1,128}$/.test(rawTarget)) {
+    try {
+      const directSnap = await getDoc(doc(db, 'seekerProfiles', rawTarget));
+      if (directSnap.exists()) {
+        const data = directSnap.data() as SeekerProfileDoc;
+        return { profile: { ...data, uid: data.uid || directSnap.id }, visibilityStatus: 'FOUND' };
+      }
+    } catch {
+      // Likely permission-denied because profile is EMPLOYERS_ONLY/HIDDEN and visitor is guest
+      return { profile: null, visibilityStatus: 'RESTRICTED' };
+    }
+  }
+
+  // 5. Fallback to seeded catalog profiles when linked from Talent Directory
+  const seedMatch = SEED_TALENT.find((c) => {
+    const seedSlug = generateDefaultProfileSlug(c.displayName, c.uid);
+    return (
+      c.uid.toLowerCase() === rawTarget.toLowerCase() ||
+      seedSlug === cleanSlug
+    );
+  });
+  if (seedMatch) {
+    if (seedMatch.privacy === 'PUBLIC' || options?.isEmployerOrAdmin) {
+      return {
+        profile: {
+          ...seedMatch,
+          profileSlug: generateDefaultProfileSlug(seedMatch.displayName, seedMatch.uid),
+          profileThemeId: 'cobalt-horizon',
+        },
+        visibilityStatus: 'FOUND',
+      };
+    }
+    return { profile: null, visibilityStatus: 'RESTRICTED' };
+  }
+
+  return { profile: null, visibilityStatus: 'NOT_FOUND' };
+}
+
 export async function saveSeekerProfile(
   uid: string,
   payload: SeekerProfileInput
@@ -896,6 +1040,39 @@ export async function saveSeekerProfile(
         ? payload.resumeTemplateId.trim().slice(0, 40)
         : existing?.resumeTemplateId;
     if (resumeTemplateId !== undefined) optionalFields.resumeTemplateId = resumeTemplateId;
+
+    const requestedSlug =
+      payload.profileSlug !== undefined
+        ? sanitizeCustomProfileSlug(payload.profileSlug)
+        : sanitizeCustomProfileSlug(existing?.profileSlug);
+    optionalFields.profileSlug =
+      requestedSlug || generateDefaultProfileSlug(cleanPayload.displayName, uid);
+
+    const resolvedTheme =
+      payload.profileThemeId !== undefined
+        ? payload.profileThemeId
+          ? resolvePublicProfileThemeId(payload.profileThemeId)
+          : ''
+        : existing?.profileThemeId !== undefined
+          ? existing.profileThemeId
+            ? resolvePublicProfileThemeId(existing.profileThemeId)
+            : ''
+          : 'cobalt-horizon';
+    optionalFields.profileThemeId = resolvedTheme;
+
+    const rawExpectedSalary =
+      payload.defaultExpectedSalary !== undefined
+        ? payload.defaultExpectedSalary
+        : existing?.defaultExpectedSalary;
+    if (typeof rawExpectedSalary === 'number' && Number.isFinite(rawExpectedSalary)) {
+      optionalFields.defaultExpectedSalary = Math.max(0, Math.min(1000000, Math.round(rawExpectedSalary)));
+    }
+
+    const defaultCoverPitch =
+      payload.defaultCoverPitch !== undefined
+        ? payload.defaultCoverPitch.trim().slice(0, 1000)
+        : existing?.defaultCoverPitch;
+    if (defaultCoverPitch !== undefined) optionalFields.defaultCoverPitch = defaultCoverPitch;
 
     const finalPayload: SeekerProfileInput = {
       ...cleanPayload,

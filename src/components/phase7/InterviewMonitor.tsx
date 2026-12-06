@@ -4,10 +4,13 @@ import {
   CalendarClock,
   CalendarPlus,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   ExternalLink,
   FileSpreadsheet,
   FolderSearch,
+  MessageCircle,
   Pencil,
   Phone,
   Plus,
@@ -31,6 +34,7 @@ import {
 } from 'recharts';
 import type { Lang } from '../../data/productPlan';
 import { useAuth } from '../../context/AuthContext';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import {
   fetchEmployerJobs,
   fetchPublishedJobs,
@@ -50,6 +54,7 @@ import {
   INTERVIEW_DECISION_OPTIONS,
   INTERVIEW_STAGE_OPTIONS,
   isExtractedResumeAlreadyInMonitor,
+  syncAllInterviewSalarySummariesForMonitors,
   syncApplicationsToInterviewMonitor,
   updateInterviewMonitor,
   type InterviewChannelStatus,
@@ -62,10 +67,12 @@ import {
 import { fetchResumeBankExtractions } from '../../lib/resumeBankFirestore';
 import type { ResumeBankExtractionRow, ResumeBankSourceSection } from '../../lib/resumeBankSheet';
 import { exportInterviewMonitorsToXlsx } from '../../lib/interviewMonitorExport';
+import { resolveCategorySlugForMonitor } from '../../lib/salaryFilter';
 import {
   buildGoogleCalendarUrl,
   downloadInterviewIcsFile,
 } from '../../lib/calendarInvite';
+import { CategorySalaryTrendsChart } from '../phase5/CategorySalaryTrendsChart';
 import { ProtectedRoute } from '../phase4/ProtectedRoute';
 import { Button } from '../ui/button';
 import {
@@ -99,6 +106,7 @@ const EMPTY_FORM: InterviewMonitorInput = {
   candidateName: '',
   jobId: '',
   jobTitle: '',
+  categorySlug: '',
   area: '',
   mobileNo: '',
   currentStatus: 'Call',
@@ -110,6 +118,22 @@ const EMPTY_FORM: InterviewMonitorInput = {
   decision: 'PENDING',
   notes: '',
 };
+
+function formatTelHref(rawPhone: string): string | null {
+  const cleaned = rawPhone.replace(/[^\d+]/g, '');
+  return cleaned.replace(/\D/g, '').length >= 6 ? `tel:${cleaned}` : null;
+}
+
+function formatWhatsappHref(rawPhone: string): string | null {
+  let digits = rawPhone.replace(/\D/g, '');
+  if (digits.length < 6) return null;
+  if (digits.startsWith('01') && digits.length === 11) {
+    digits = `2${digits}`;
+  } else if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  return `https://wa.me/${digits}`;
+}
 
 function StatusDistributionTooltip({
   active,
@@ -151,12 +175,24 @@ function InterviewMonitorInner({
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
 }) {
   const { user, isAdmin } = useAuth();
+  const { dropdowns } = useSiteConfig();
 
   const [monitors, setMonitors] = useState<InterviewMonitorDoc[]>([]);
   const [jobs, setJobs] = useState<JobDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [analyticsTab, setAnalyticsTab] = useState<'status' | 'salary'>('status');
+
+  const categoryMetaOptions = useMemo(
+    () =>
+      dropdowns.categories.map((cat) => ({
+        slug: cat.value,
+        nameEn: cat.labelEn,
+        nameAr: cat.labelAr,
+      })),
+    [dropdowns.categories]
+  );
 
   // Filters
   const [stageFilter, setStageFilter] = useState<'ALL' | InterviewRecruitingStage>('ALL');
@@ -173,6 +209,7 @@ function InterviewMonitorInner({
   const [form, setForm] = useState<InterviewMonitorInput>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [savingForm, setSavingForm] = useState(false);
+  const [showSalaryAndNotes, setShowSalaryAndNotes] = useState(false);
 
   // Resume Bank extraction picker state (used inside Add modal)
   const [bankRows, setBankRows] = useState<ResumeBankExtractionRow[]>([]);
@@ -220,6 +257,7 @@ function InterviewMonitorInner({
         const mergedJobs = Array.from(mergedJobsMap.values());
         setJobs(mergedJobs);
 
+        let finalMonitors = currentMonitors;
         if (runBackfill) {
           const jobLocationById = new Map(mergedJobs.map((j) => [j.id, j.siteLocation]));
           const backfilled = await syncApplicationsToInterviewMonitor({
@@ -229,13 +267,18 @@ function InterviewMonitorInner({
             jobLocationById,
           });
           if (backfilled.length > 0) {
-            const refreshed = await fetchInterviewMonitors(user.uid, isAdmin);
-            setMonitors(refreshed);
-          } else {
-            setMonitors(currentMonitors);
+            finalMonitors = await fetchInterviewMonitors(user.uid, isAdmin);
           }
-        } else {
-          setMonitors(currentMonitors);
+        }
+        setMonitors(finalMonitors);
+        if (finalMonitors.some((m) => m.currentSalary > 0 || m.expectedSalary > 0)) {
+          void syncAllInterviewSalarySummariesForMonitors({
+            actorUid: user.uid,
+            isAdmin,
+            monitors: finalMonitors,
+            jobs: mergedJobs,
+            categories: categoryMetaOptions,
+          });
         }
       } catch (err) {
         onPushToast({
@@ -247,7 +290,7 @@ function InterviewMonitorInner({
         setLoading(false);
       }
     },
-    [user?.uid, isAdmin, lang, onPushToast]
+    [user?.uid, isAdmin, lang, onPushToast, categoryMetaOptions]
   );
 
   useEffect(() => {
@@ -316,6 +359,7 @@ function InterviewMonitorInner({
 
   const openAddModal = () => {
     const defaultJob = jobOptions[0];
+    const matchedJobObj = defaultJob ? jobs.find((j) => j.id === defaultJob.id) : undefined;
     setEditingDoc(null);
     setAddSourceMode('manual');
     setSelectedSingleBankId(null);
@@ -329,8 +373,10 @@ function InterviewMonitorInner({
       ...EMPTY_FORM,
       jobId: defaultJob?.id ?? '',
       jobTitle: defaultJob?.title ?? '',
+      categorySlug: matchedJobObj?.categorySlug ?? '',
       area: defaultJob?.location ?? '',
     });
+    setShowSalaryAndNotes(false);
     setFormError(null);
     setModalOpen(true);
     void loadResumeBankPickerRows();
@@ -345,6 +391,9 @@ function InterviewMonitorInner({
       candidateName: docItem.candidateName,
       jobId: docItem.jobId,
       jobTitle: docItem.jobTitle,
+      categorySlug:
+        docItem.categorySlug ||
+        resolveCategorySlugForMonitor(docItem, jobs, categoryMetaOptions),
       area: docItem.area,
       mobileNo: docItem.mobileNo,
       currentStatus: docItem.currentStatus,
@@ -356,6 +405,9 @@ function InterviewMonitorInner({
       decision: docItem.decision,
       notes: docItem.notes,
     });
+    setShowSalaryAndNotes(
+      Boolean(docItem.currentSalary || docItem.expectedSalary || docItem.notes?.trim())
+    );
     setFormError(null);
     setModalOpen(true);
   };
@@ -363,8 +415,8 @@ function InterviewMonitorInner({
   const handleSelectSingleBankApplicant = (row: ResumeBankExtractionRow) => {
     setSelectedSingleBankId(row.id);
     setFormError(null);
-    setForm((prev) =>
-      buildInterviewInputFromExtractedResume(row, {
+    setForm((prev) => {
+      const next = buildInterviewInputFromExtractedResume(row, {
         jobId: prev.jobId,
         jobTitle: prev.jobTitle,
         area: prev.area,
@@ -377,8 +429,12 @@ function InterviewMonitorInner({
         decision: prev.decision,
         preferExtractedJobTitle: true,
         jobOptions,
-      })
-    );
+      });
+      return {
+        ...next,
+        categorySlug: resolveCategorySlugForMonitor(next, jobs, categoryMetaOptions),
+      };
+    });
   };
 
   const toggleBulkBankSelection = (rowId: string) => {
@@ -446,7 +502,15 @@ function InterviewMonitorInner({
           return;
         }
 
-        setMonitors((prev) => [...result.created, ...prev]);
+        const nextMonitors = [...result.created, ...monitors];
+        setMonitors(nextMonitors);
+        void syncAllInterviewSalarySummariesForMonitors({
+          actorUid: user.uid,
+          isAdmin,
+          monitors: nextMonitors,
+          jobs,
+          categories: categoryMetaOptions,
+        });
         onPushToast({
           tone: 'success',
           title:
@@ -491,7 +555,15 @@ function InterviewMonitorInner({
     try {
       if (editingDoc) {
         const updated = await updateInterviewMonitor(editingDoc.id, editingDoc, form);
-        setMonitors((prev) => prev.map((m) => (m.id === editingDoc.id ? updated : m)));
+        const nextMonitors = monitors.map((m) => (m.id === editingDoc.id ? updated : m));
+        setMonitors(nextMonitors);
+        void syncAllInterviewSalarySummariesForMonitors({
+          actorUid: user.uid,
+          isAdmin,
+          monitors: nextMonitors,
+          jobs,
+          categories: categoryMetaOptions,
+        });
         onPushToast({
           tone: 'success',
           title: lang === 'en' ? 'Interview record updated' : 'تم تحديث بيانات المقابلة',
@@ -505,7 +577,15 @@ function InterviewMonitorInner({
             ? { applicantUid: selectedSingleBankId }
             : undefined
         );
-        setMonitors((prev) => [created, ...prev]);
+        const nextMonitors = [created, ...monitors];
+        setMonitors(nextMonitors);
+        void syncAllInterviewSalarySummariesForMonitors({
+          actorUid: user.uid,
+          isAdmin,
+          monitors: nextMonitors,
+          jobs,
+          categories: categoryMetaOptions,
+        });
         onPushToast({
           tone: 'success',
           title: lang === 'en' ? 'Applicant added to Interview Monitor' : 'تمت إضافة المتقدم للمتابعة',
@@ -530,7 +610,17 @@ function InterviewMonitorInner({
     setBusyId(docItem.id);
     try {
       const updated = await updateInterviewMonitor(docItem.id, docItem, patch);
-      setMonitors((prev) => prev.map((m) => (m.id === docItem.id ? updated : m)));
+      const nextMonitors = monitors.map((m) => (m.id === docItem.id ? updated : m));
+      setMonitors(nextMonitors);
+      if (user?.uid) {
+        void syncAllInterviewSalarySummariesForMonitors({
+          actorUid: user.uid,
+          isAdmin,
+          monitors: nextMonitors,
+          jobs,
+          categories: categoryMetaOptions,
+        });
+      }
       onPushToast({
         tone: updated.decision === 'HIRED' || updated.stage === 'HIRED' ? 'success' : 'info',
         title: toastTitle,
@@ -551,7 +641,17 @@ function InterviewMonitorInner({
     setBusyId(docItem.id);
     try {
       await deleteInterviewMonitor(docItem.id);
-      setMonitors((prev) => prev.filter((m) => m.id !== docItem.id));
+      const nextMonitors = monitors.filter((m) => m.id !== docItem.id);
+      setMonitors(nextMonitors);
+      if (user?.uid) {
+        void syncAllInterviewSalarySummariesForMonitors({
+          actorUid: user.uid,
+          isAdmin,
+          monitors: nextMonitors,
+          jobs,
+          categories: categoryMetaOptions,
+        });
+      }
       onPushToast({
         tone: 'info',
         title: lang === 'en' ? 'Record removed' : 'تم حذف السجل',
@@ -801,112 +901,159 @@ function InterviewMonitorInner({
           </span>
         </div>
 
-        {/* Status Distribution Bar Chart (Call / Online / Office) */}
+        {/* Interview Monitor Analytics Switcher: Status Distribution | Category Salary Trends */}
         {!loading && (
-          <div className="rounded-xl border border-border bg-secondary/40 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                    {lang === 'en'
-                      ? 'Applicants by Current Status'
-                      : 'توزيع المتقدمين حسب الحالة الحالية'}
-                  </h3>
-                  <p className="text-[11px] text-muted-foreground">
-                    {lang === 'en'
-                      ? 'Click a status summary or bar to filter the monitor table below.'
-                      : 'اضغط على أي حالة لتصفية جدول المتابعة أدناه.'}
-                  </p>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label={lang === 'en' ? 'Interview Monitor Analytics' : 'تحليلات متابعة المقابلات'}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={analyticsTab === 'status'}
+                  onClick={() => setAnalyticsTab('status')}
+                  className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    analyticsTab === 'status'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'en' ? 'Status Distribution (Call / Online / Office)' : 'توزيع الحالات (اتصال / أونلاين / مقر)'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={analyticsTab === 'salary'}
+                  onClick={() => setAnalyticsTab('salary')}
+                  className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    analyticsTab === 'salary'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'en' ? 'Salary Trends by Category' : 'اتجاهات الرواتب حسب التخصص'}
+                </button>
+              </div>
+            </div>
+
+            {analyticsTab === 'status' ? (
+              <div className="rounded-xl border border-border bg-secondary/40 p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                        {lang === 'en'
+                          ? 'Applicants by Current Status'
+                          : 'توزيع المتقدمين حسب الحالة الحالية'}
+                      </h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        {lang === 'en'
+                          ? 'Click a status summary or bar to filter the monitor table below.'
+                          : 'اضغط على أي حالة لتصفية جدول المتابعة أدناه.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {statusDistribution.map((item) => {
+                      const isActive = channelFilter === item.status;
+                      return (
+                        <button
+                          key={item.status}
+                          type="button"
+                          onClick={() =>
+                            setChannelFilter((prev) =>
+                              prev === item.status ? 'ALL' : item.status
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            isActive
+                              ? 'border-primary bg-card text-foreground shadow-xs'
+                              : 'border-border bg-card/70 text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <span
+                            className="inline-block h-2.5 w-2.5 rounded-xs"
+                            style={{ backgroundColor: item.fill }}
+                            aria-hidden="true"
+                          />
+                          <span>{lang === 'ar' ? item.labelAr : item.labelEn}:</span>
+                          <strong className="font-mono tabular-nums text-foreground">
+                            {item.count}
+                          </strong>
+                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            ({item.percentage}%)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div dir="ltr" className="h-[190px] w-full min-w-0">
+                  <ResponsiveContainer width="100%" height={190}>
+                    <BarChart
+                      data={statusDistribution}
+                      margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} />
+                      <XAxis
+                        dataKey={lang === 'ar' ? 'labelAr' : 'labelEn'}
+                        tick={{ fontSize: 12, fill: '#64748b' }}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        domain={[0, (max: number) => Math.max(max, 3)]}
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        width={36}
+                      />
+                      <Tooltip
+                        cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
+                        content={<StatusDistributionTooltip lang={lang} />}
+                      />
+                      <Bar
+                        dataKey="count"
+                        name={lang === 'en' ? 'Applicants' : 'المتقدمون'}
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={56}
+                        onClick={(entry) => {
+                          const clickedStatus = (entry as unknown as InterviewStatusDistributionPoint)
+                            ?.status;
+                          if (clickedStatus) {
+                            setChannelFilter((prev) =>
+                              prev === clickedStatus ? 'ALL' : clickedStatus
+                            );
+                          }
+                        }}
+                        className="cursor-pointer"
+                      >
+                        {statusDistribution.map((entry) => (
+                          <Cell
+                            key={entry.status}
+                            fill={entry.fill}
+                            fillOpacity={
+                              channelFilter === 'ALL' || channelFilter === entry.status ? 1 : 0.35
+                            }
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
               </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {statusDistribution.map((item) => {
-                  const isActive = channelFilter === item.status;
-                  return (
-                    <button
-                      key={item.status}
-                      type="button"
-                      onClick={() =>
-                        setChannelFilter((prev) =>
-                          prev === item.status ? 'ALL' : item.status
-                        )
-                      }
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        isActive
-                          ? 'border-primary bg-card text-foreground shadow-xs'
-                          : 'border-border bg-card/70 text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <span
-                        className="inline-block h-2.5 w-2.5 rounded-xs"
-                        style={{ backgroundColor: item.fill }}
-                        aria-hidden="true"
-                      />
-                      <span>{lang === 'ar' ? item.labelAr : item.labelEn}:</span>
-                      <strong className="font-mono tabular-nums text-foreground">
-                        {item.count}
-                      </strong>
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        ({item.percentage}%)
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div dir="ltr" className="h-[190px] w-full min-w-0">
-              <ResponsiveContainer width="100%" height={190}>
-                <BarChart
-                  data={statusDistribution}
-                  margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} />
-                  <XAxis
-                    dataKey={lang === 'ar' ? 'labelAr' : 'labelEn'}
-                    tick={{ fontSize: 12, fill: '#64748b' }}
-                  />
-                  <YAxis
-                    allowDecimals={false}
-                    domain={[0, (max: number) => Math.max(max, 3)]}
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    width={36}
-                  />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
-                    content={<StatusDistributionTooltip lang={lang} />}
-                  />
-                  <Bar
-                    dataKey="count"
-                    name={lang === 'en' ? 'Applicants' : 'المتقدمون'}
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={56}
-                    onClick={(entry) => {
-                      const clickedStatus = (entry as unknown as InterviewStatusDistributionPoint)
-                        ?.status;
-                      if (clickedStatus) {
-                        setChannelFilter((prev) =>
-                          prev === clickedStatus ? 'ALL' : clickedStatus
-                        );
-                      }
-                    }}
-                    className="cursor-pointer"
-                  >
-                    {statusDistribution.map((entry) => (
-                      <Cell
-                        key={entry.status}
-                        fill={entry.fill}
-                        fillOpacity={
-                          channelFilter === 'ALL' || channelFilter === entry.status ? 1 : 0.35
-                        }
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            ) : (
+              <CategorySalaryTrendsChart
+                lang={lang}
+                jobs={jobs}
+                monitors={monitors}
+                loading={loading}
+                embedded
+              />
+            )}
           </div>
         )}
 
@@ -1121,12 +1268,37 @@ function InterviewMonitorInner({
                       {item.jobTitle}
                     </TableCell>
 
-                    <TableCell className="min-w-[140px] text-xs">
+                    <TableCell className="min-w-[165px] text-xs">
                       <p className="text-foreground">{item.area || '—'}</p>
-                      <p className="mt-0.5 flex items-center gap-1 font-mono tabular-nums text-[11px] text-muted-foreground">
-                        <Phone className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        <span>{item.mobileNo || '—'}</span>
-                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px] text-muted-foreground">
+                        {formatTelHref(item.mobileNo) ? (
+                          <a
+                            href={formatTelHref(item.mobileNo) ?? undefined}
+                            className="inline-flex items-center gap-1 text-foreground hover:text-primary hover:underline"
+                            title={lang === 'en' ? 'Call candidate' : 'اتصال بالمرشح'}
+                          >
+                            <Phone className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>{item.mobileNo}</span>
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <Phone className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>{item.mobileNo || '—'}</span>
+                          </span>
+                        )}
+                        {formatWhatsappHref(item.mobileNo) && (
+                          <a
+                            href={formatWhatsappHref(item.mobileNo) ?? undefined}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                            title={lang === 'en' ? 'Message on WhatsApp' : 'مراسلة عبر واتساب'}
+                          >
+                            <MessageCircle className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>WA</span>
+                          </a>
+                        )}
+                      </div>
                     </TableCell>
 
                     <TableCell className="min-w-[165px]">
@@ -1996,10 +2168,20 @@ function InterviewMonitorInner({
                       onChange={(e) => {
                         const nextTitle = e.target.value;
                         const matched = jobOptions.find((j) => j.title === nextTitle);
+                        const matchedJobObj = matched
+                          ? jobs.find((j) => j.id === matched.id)
+                          : undefined;
                         setForm((p) => ({
                           ...p,
                           jobTitle: nextTitle,
                           jobId: matched?.id ?? p.jobId,
+                          categorySlug:
+                            matchedJobObj?.categorySlug ||
+                            resolveCategorySlugForMonitor(
+                              { jobId: matched?.id ?? p.jobId, jobTitle: nextTitle },
+                              jobs,
+                              categoryMetaOptions
+                            ),
                           area: p.area || matched?.location || '',
                         }));
                       }}
@@ -2010,6 +2192,32 @@ function InterviewMonitorInner({
                       {selectJobTitleOptions.map((opt) => (
                         <option key={`${opt.id}-${opt.title}`} value={opt.title}>
                           {opt.title}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor="mon-category">
+                      {lang === 'en'
+                        ? 'Job Category (for Salary Trends)'
+                        : 'التخصص الوظيفي (لاتجاهات الرواتب)'}
+                    </Label>
+                    <Select
+                      id="mon-category"
+                      value={form.categorySlug ?? ''}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, categorySlug: e.target.value }))
+                      }
+                    >
+                      <option value="">
+                        {lang === 'en'
+                          ? 'Auto-detect from Job Title'
+                          : 'تحديد تلقائي من المسمى الوظيفي'}
+                      </option>
+                      {dropdowns.categories.map((cat) => (
+                        <option key={cat.value} value={cat.value}>
+                          {lang === 'ar' ? cat.labelAr : cat.labelEn}
                         </option>
                       ))}
                     </Select>
@@ -2088,42 +2296,6 @@ function InterviewMonitorInner({
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="mon-curr-sal">
-                      {lang === 'en' ? 'Current Salary (L.E.)' : 'الراتب الحالي (ج.م)'}
-                    </Label>
-                    <Input
-                      id="mon-curr-sal"
-                      type="number"
-                      min={0}
-                      value={form.currentSalary}
-                      onChange={(e) =>
-                        setForm((p) => ({
-                          ...p,
-                          currentSalary: Math.max(0, Number(e.target.value) || 0),
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mon-exp-sal">
-                      {lang === 'en' ? 'Expected Salary (L.E.)' : 'الراتب المتوقع (ج.م)'}
-                    </Label>
-                    <Input
-                      id="mon-exp-sal"
-                      type="number"
-                      min={0}
-                      value={form.expectedSalary}
-                      onChange={(e) =>
-                        setForm((p) => ({
-                          ...p,
-                          expectedSalary: Math.max(0, Number(e.target.value) || 0),
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
                     <Label htmlFor="mon-date">
                       {lang === 'en' ? 'Interview Date' : 'تاريخ المقابلة'}
                     </Label>
@@ -2173,21 +2345,80 @@ function InterviewMonitorInner({
                     </Select>
                   </div>
 
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <Label htmlFor="mon-notes">
-                      {lang === 'en' ? 'Notes' : 'ملاحظات'}
-                    </Label>
-                    <Textarea
-                      id="mon-notes"
-                      rows={3}
-                      value={form.notes}
-                      onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                      placeholder={
-                        lang === 'en'
-                          ? 'Interview feedback, technical strengths, notice period, compensation notes...'
-                          : 'تقييم المقابلة، نقاط القوة الفنية، فترة الإشعار، وملاحظات الراتب...'
-                      }
-                    />
+                  <div className="sm:col-span-2 rounded-lg border border-border bg-secondary/25">
+                    <button
+                      type="button"
+                      onClick={() => setShowSalaryAndNotes((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-start text-xs font-semibold text-foreground hover:bg-secondary/50"
+                    >
+                      <span>
+                        {lang === 'en'
+                          ? 'Salary & Notes (Optional)'
+                          : 'الراتب والملاحظات (اختياري)'}
+                      </span>
+                      {showSalaryAndNotes ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {showSalaryAndNotes && (
+                      <div className="grid grid-cols-1 gap-3 border-t border-border p-3 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="mon-curr-sal">
+                            {lang === 'en' ? 'Current Salary (L.E.)' : 'الراتب الحالي (ج.م)'}
+                          </Label>
+                          <Input
+                            id="mon-curr-sal"
+                            type="number"
+                            min={0}
+                            value={form.currentSalary}
+                            onChange={(e) =>
+                              setForm((p) => ({
+                                ...p,
+                                currentSalary: Math.max(0, Number(e.target.value) || 0),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <Label htmlFor="mon-exp-sal">
+                            {lang === 'en' ? 'Expected Salary (L.E.)' : 'الراتب المتوقع (ج.م)'}
+                          </Label>
+                          <Input
+                            id="mon-exp-sal"
+                            type="number"
+                            min={0}
+                            value={form.expectedSalary}
+                            onChange={(e) =>
+                              setForm((p) => ({
+                                ...p,
+                                expectedSalary: Math.max(0, Number(e.target.value) || 0),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="space-y-1.5 sm:col-span-2">
+                          <Label htmlFor="mon-notes">
+                            {lang === 'en' ? 'Notes' : 'ملاحظات'}
+                          </Label>
+                          <Textarea
+                            id="mon-notes"
+                            rows={3}
+                            value={form.notes}
+                            onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                            placeholder={
+                              lang === 'en'
+                                ? 'Interview feedback, technical strengths, notice period, compensation notes...'
+                                : 'تقييم المقابلة، نقاط القوة الفنية، فترة الإشعار، وملاحظات الراتب...'
+                            }
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

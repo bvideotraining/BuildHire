@@ -128,6 +128,7 @@ export function ResumeUploadZone({
   const [parsedProfile, setParsedProfile] = useState<ParsedResumeProfile | null>(null);
   const [versionName, setVersionName] = useState('');
   const [isPrimaryDraft, setIsPrimaryDraft] = useState(true);
+  const [autoSyncProfile, setAutoSyncProfile] = useState(true);
   const [showRawJson, setShowRawJson] = useState(false);
 
   const [skillsDraft, setSkillsDraft] = useState('');
@@ -400,6 +401,9 @@ export function ResumeUploadZone({
     setSavingVersion(true);
     try {
       const saved = await saveResumeVersion(user.uid, input);
+      if (autoSyncProfile && parsedProfile) {
+        await handleSyncToProfile({ silentToast: true });
+      }
       const updated = await fetchMyResumes(user.uid);
       setSavedResumes(updated);
       onResumesChanged?.(updated);
@@ -409,7 +413,9 @@ export function ResumeUploadZone({
       onPushToast({
         tone: 'success',
         title: lang === 'en' ? 'Resume Version Saved' : 'تم حفظ نسخة السيرة الذاتية',
-        message: saved.versionName,
+        message: autoSyncProfile
+          ? `${saved.versionName} · ${lang === 'en' ? 'Profile synced' : 'تمت مزامنة الملف'}`
+          : saved.versionName,
       });
     } catch (err) {
       onPushToast({
@@ -422,7 +428,7 @@ export function ResumeUploadZone({
     }
   };
 
-  const handleSyncToProfile = async () => {
+  const handleSyncToProfile = async (options?: { silentToast?: boolean }) => {
     if (!user?.uid || !parsedProfile) return;
     setSyncingProfile(true);
     try {
@@ -451,22 +457,30 @@ export function ResumeUploadZone({
         completenessScore: Math.max(existing?.completenessScore ?? 0, Math.min(100, score)),
         certificationsText: certsDraft,
         skillsText: skillsDraft,
+        ...(existing?.defaultExpectedSalary !== undefined
+          ? { defaultExpectedSalary: existing.defaultExpectedSalary }
+          : {}),
+        ...(existing?.defaultCoverPitch ? { defaultCoverPitch: existing.defaultCoverPitch } : {}),
       });
 
-      onPushToast({
-        tone: 'success',
-        title: lang === 'en' ? 'Seeker Profile Updated' : 'تم تحديث الملف الشخصي',
-        message:
-          lang === 'en'
-            ? 'Parsed skills, certifications, and headline synced to Firestore.'
-            : 'تمت مزامنة المهارات والشهادات والعنوان الوظيفي مع ملفك.',
-      });
+      if (!options?.silentToast) {
+        onPushToast({
+          tone: 'success',
+          title: lang === 'en' ? 'Seeker Profile Updated' : 'تم تحديث الملف الشخصي',
+          message:
+            lang === 'en'
+              ? 'Parsed skills, certifications, and headline synced to Firestore.'
+              : 'تمت مزامنة المهارات والشهادات والعنوان الوظيفي مع ملفك.',
+        });
+      }
     } catch (err) {
-      onPushToast({
-        tone: 'warning',
-        title: lang === 'en' ? 'Profile Sync Failed' : 'فشل تحديث الملف',
-        message: err instanceof Error ? err.message : 'Could not update seeker profile.',
-      });
+      if (!options?.silentToast) {
+        onPushToast({
+          tone: 'warning',
+          title: lang === 'en' ? 'Profile Sync Failed' : 'فشل تحديث الملف',
+          message: err instanceof Error ? err.message : 'Could not update seeker profile.',
+        });
+      }
     } finally {
       setSyncingProfile(false);
     }
@@ -1152,12 +1166,24 @@ export function ResumeUploadZone({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                  <Checkbox
-                    id="rv-primary"
-                    checked={isPrimaryDraft}
-                    onChange={setIsPrimaryDraft}
-                    label={lang === 'en' ? 'Set as Primary Application CV' : 'تعيين كسيرة رئيسية للتقديم'}
-                  />
+                  <div className="flex flex-wrap items-center gap-4">
+                    <Checkbox
+                      id="rv-primary"
+                      checked={isPrimaryDraft}
+                      onChange={setIsPrimaryDraft}
+                      label={lang === 'en' ? 'Set as Primary Application CV' : 'تعيين كسيرة رئيسية للتقديم'}
+                    />
+                    <Checkbox
+                      id="rv-autosync"
+                      checked={autoSyncProfile}
+                      onChange={setAutoSyncProfile}
+                      label={
+                        lang === 'en'
+                          ? 'Auto-update my searchable profile on save'
+                          : 'تحديث ملفي القابل للبحث تلقائياً عند الحفظ'
+                      }
+                    />
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <Button

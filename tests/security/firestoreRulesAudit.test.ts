@@ -75,4 +75,39 @@ describe('Firestore Security Rules Hardening & Parity Audit', () => {
     assert.match(rules, /match \/resumeBankExtractions\/\{rowId\}/);
     assert.match(rules, /match \/resumes\/\{resumeId\}[\s\S]*allow list:[\s\S]*isVerifiedEmployer\(\)/);
   });
+
+  it('validates seekerProfiles public profileSlug, profileThemeId, and update field whitelist', () => {
+    assert.match(rules, /function isValidSeekerProfile\(data\)[\s\S]*'profileSlug', 'profileThemeId'/);
+    assert.match(rules, /data\.profileSlug\.matches\('\^\[a-z0-9\]\+\(-\[a-z0-9\]\+\)\*\$'\)/);
+    assert.match(
+      rules,
+      /data\.profileThemeId in \['', 'cobalt-horizon', 'emerald-architect', 'terracotta-studio', 'indigo-executive', 'amber-industrial'\]/
+    );
+    assert.match(
+      rules,
+      /match \/seekerProfiles\/\{userId\}[\s\S]*affectedKeys\(\)\.hasOnly\(\[[\s\S]*'profileSlug', 'profileThemeId'/
+    );
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: { SeekerProfile?: { properties?: Record<string, unknown> } };
+    };
+    assert.ok(blueprint.entities.SeekerProfile?.properties?.profileSlug);
+    assert.ok(blueprint.entities.SeekerProfile?.properties?.profileThemeId);
+  });
+
+  it('secures anonymized interviewSalarySummaries and optional categorySlug on interviewMonitors', () => {
+    assert.match(rules, /function isValidInterviewMonitor\(data\)[\s\S]*'categorySlug'/);
+    assert.match(rules, /function isValidInterviewSalaryBucket\(bucket\)/);
+    assert.match(rules, /function isValidInterviewSalarySummary\(data\)/);
+    assert.match(rules, /match \/interviewSalarySummaries\/\{summaryId\}[\s\S]*isVerifiedEmployer\(\)/);
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: {
+        InterviewMonitor?: { properties?: Record<string, unknown> };
+        InterviewSalarySummary?: unknown;
+      };
+      firestore: Record<string, unknown>;
+    };
+    assert.ok(blueprint.entities.InterviewMonitor?.properties?.categorySlug);
+    assert.ok(blueprint.entities.InterviewSalarySummary);
+    assert.ok(blueprint.firestore['/interviewSalarySummaries/{summaryId}']);
+  });
 });

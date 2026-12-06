@@ -12,12 +12,15 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { deriveSalaryCeiling } from '../../lib/salaryFilter';
+import { resolveDeepLinkedJob } from '../../lib/socialShare';
 import type { ToastItem } from '../ui/feedback-data';
 import { CategorySalaryTrendsChart } from './CategorySalaryTrendsChart';
 import { EmployerJobManager } from './EmployerJobManager';
 import { JobDetailAndApply } from './JobDetailAndApply';
 import { JobFeed } from './JobFeed';
+import { QuickApplyDrawer } from './QuickApplyDrawer';
 import { SalaryFilterSidebar } from './SalaryFilterSidebar';
+import { ShareJobDialog } from './ShareJobDialog';
 
 interface Phase5JobsWorkspaceProps {
   lang: Lang;
@@ -25,6 +28,7 @@ interface Phase5JobsWorkspaceProps {
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: () => void;
   onOpenCareerHub?: () => void;
+  onOpenInterviewMonitor?: () => void;
 }
 
 export function Phase5JobsWorkspace({
@@ -33,6 +37,7 @@ export function Phase5JobsWorkspace({
   onPushToast,
   onJumpToAuth,
   onOpenCareerHub,
+  onOpenInterviewMonitor,
 }: Phase5JobsWorkspaceProps) {
   const { user, userDoc } = useAuth();
   const [jobs, setJobs] = useState<JobDoc[]>([]);
@@ -45,6 +50,8 @@ export function Phase5JobsWorkspace({
     min: 0,
     max: null,
   });
+  const [sharingJob, setSharingJob] = useState<JobDoc | null>(null);
+  const [quickApplyJob, setQuickApplyJob] = useState<JobDoc | null>(null);
 
   const loadJobs = useCallback(async () => {
     setLoadingJobs(true);
@@ -61,16 +68,13 @@ export function Phase5JobsWorkspace({
       const list = await fetchPublishedJobs();
       setJobs(list);
 
-      const urlJobSlug =
+      const deepLinked =
         typeof window !== 'undefined'
-          ? new URLSearchParams(window.location.search).get('job')
+          ? resolveDeepLinkedJob(list, window.location.search)
           : null;
 
       setSelectedJob((prev) => {
-        if (urlJobSlug) {
-          const deepLinked = list.find((j) => j.slug === urlJobSlug);
-          if (deepLinked) return deepLinked;
-        }
+        if (deepLinked) return deepLinked;
         if (initialSelectedJobId) {
           const preselected = list.find((j) => j.id === initialSelectedJobId);
           if (preselected) return preselected;
@@ -81,6 +85,11 @@ export function Phase5JobsWorkspace({
         }
         return list[0] ?? null;
       });
+      if (deepLinked && typeof document !== 'undefined') {
+        setTimeout(() => {
+          document.getElementById('job-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
     } catch (err) {
       setJobsError(err instanceof Error ? err.message : 'Unable to load job postings.');
     } finally {
@@ -113,6 +122,14 @@ export function Phase5JobsWorkspace({
   useEffect(() => {
     void loadApplications();
   }, [loadApplications]);
+
+  useEffect(() => {
+    if (!initialSelectedJobId || jobs.length === 0) return;
+    const match = jobs.find((j) => j.id === initialSelectedJobId);
+    if (match) {
+      setSelectedJob(match);
+    }
+  }, [initialSelectedJobId, jobs]);
 
   const appliedJobIds = useMemo(
     () => new Set(myApplications.map((a) => a.jobId)),
@@ -205,7 +222,12 @@ export function Phase5JobsWorkspace({
               salaryCeiling={salaryCeiling}
               onResetSalaryFilter={handleResetSalary}
               onSelectJob={(job) => setSelectedJob(job)}
+              onQuickApplyJob={(job) => {
+                setSelectedJob(job);
+                setQuickApplyJob(job);
+              }}
               onToggleSaveJob={(job) => void handleToggleSaveJob(job)}
+              onShareJob={(job) => setSharingJob(job)}
               onOpenCareerHub={onOpenCareerHub}
               onRefresh={() => void loadJobs()}
               onPushToast={onPushToast}
@@ -230,13 +252,40 @@ export function Phase5JobsWorkspace({
         </div>
       </section>
 
-      <CategorySalaryTrendsChart lang={lang} jobs={jobs} loading={loadingJobs} />
+      <CategorySalaryTrendsChart
+        lang={lang}
+        jobs={jobs}
+        loading={loadingJobs}
+        onOpenInterviewMonitor={onOpenInterviewMonitor}
+      />
 
       <EmployerJobManager
         lang={lang}
         onJobsChanged={() => void loadJobs()}
         onPushToast={onPushToast}
         onScrollToAuth={onJumpToAuth}
+      />
+
+      <ShareJobDialog
+        lang={lang}
+        job={sharingJob}
+        onClose={() => setSharingJob(null)}
+        onPushToast={onPushToast}
+      />
+
+      <QuickApplyDrawer
+        lang={lang}
+        job={quickApplyJob}
+        alreadyApplied={quickApplyJob ? appliedJobIds.has(quickApplyJob.id) : false}
+        onClose={() => setQuickApplyJob(null)}
+        onApplicationSubmitted={(created) =>
+          setMyApplications((prev) =>
+            prev.some((a) => a.id === created.id) ? prev : [created, ...prev]
+          )
+        }
+        onJumpToAuth={onJumpToAuth}
+        onOpenCareerHub={onOpenCareerHub}
+        onPushToast={onPushToast}
       />
     </div>
   );

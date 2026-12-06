@@ -9,6 +9,7 @@ import {
   ExternalLink,
   MapPin,
   Send,
+  Share2,
   ShieldCheck,
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
@@ -26,10 +27,12 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
+import { extractUrlUtmSource } from '../../lib/socialShare';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { Input, Label, Select, Textarea } from '../ui/form-controls';
 import type { ToastItem } from '../ui/feedback-data';
+import { ShareJobDialog } from './ShareJobDialog';
 import { SocialShareStudio } from './SocialShareStudio';
 
 interface JobDetailAndApplyProps {
@@ -76,11 +79,11 @@ export function JobDetailAndApply({
   const [selectedResumeId, setSelectedResumeId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
 
   const detectedUtmSource = useMemo(() => {
     if (typeof window === 'undefined') return 'direct';
-    const params = new URLSearchParams(window.location.search);
-    return (params.get('utm_source') || 'direct').slice(0, 60);
+    return extractUrlUtmSource(window.location.search);
   }, []);
 
   const structuredDetails = useMemo(() => {
@@ -322,6 +325,14 @@ export function JobDetailAndApply({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShareDialogOpen(true)}
+              >
+                <Share2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span>{lang === 'en' ? 'Share' : 'مشاركة'}</span>
+              </Button>
               {onToggleSave && (
                 <Button
                   size="sm"
@@ -646,6 +657,13 @@ export function JobDetailAndApply({
           </CardContent>
         </Card>
       )}
+      <ShareJobDialog
+        lang={lang}
+        job={shareDialogOpen ? job : null}
+        onClose={() => setShareDialogOpen(false)}
+        onPushToast={onPushToast}
+        onShareLogged={onShareLogged}
+      />
     </div>
   );
 }

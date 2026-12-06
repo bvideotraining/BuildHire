@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Search,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import { getEgyptCityLabel } from '../../data/egyptLocations';
@@ -44,6 +45,7 @@ import {
   type ShareEventDoc,
 } from '../../lib/jobsFirestore';
 import { formatNotificationOutcomeSummary } from '../../lib/notificationService';
+import { SHARE_LOGGED_EVENT } from '../../lib/socialShare';
 import { ProtectedRoute } from '../phase4/ProtectedRoute';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
@@ -58,6 +60,7 @@ import {
   TableRow,
   type ToastItem,
 } from '../ui/feedback-data';
+import { ShareJobDialog } from './ShareJobDialog';
 
 interface EmployerJobManagerProps {
   lang: Lang;
@@ -136,6 +139,7 @@ export function EmployerJobManager({
   const [bulkStageTarget, setBulkStageTarget] = useState<ApplicationStatus>('SHORTLISTED');
   const [applyingBulkStage, setApplyingBulkStage] = useState(false);
   const [downloadingCvAppId, setDownloadingCvAppId] = useState<string | null>(null);
+  const [sharingJob, setSharingJob] = useState<JobDoc | null>(null);
 
   const loadEmployerWorkspace = useCallback(async () => {
     if (!user || !user.emailVerified) return;
@@ -167,6 +171,26 @@ export function EmployerJobManager({
       setApplicants(list);
     });
   }, [user?.uid, user?.emailVerified, effectiveRole]);
+
+  const refreshShareEvents = useCallback(async () => {
+    if (!user?.uid || !user.emailVerified) return;
+    if (effectiveRole !== 'EMPLOYER' && effectiveRole !== 'ADMIN') return;
+    try {
+      const sharesList = await fetchShareEventsForOwner(user.uid);
+      setShareEvents(sharesList);
+    } catch {
+      // Non-blocking telemetry refresh
+    }
+  }, [user?.uid, user?.emailVerified, effectiveRole]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handler = () => {
+      void refreshShareEvents();
+    };
+    window.addEventListener(SHARE_LOGGED_EVENT, handler);
+    return () => window.removeEventListener(SHARE_LOGGED_EVENT, handler);
+  }, [refreshShareEvents]);
 
   const filteredApplicants = useMemo(
     () =>
@@ -232,6 +256,14 @@ export function EmployerJobManager({
       counts.set(ev.platform, (counts.get(ev.platform) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [shareEvents]);
+
+  const sharesByJobId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ev of shareEvents) {
+      counts.set(ev.jobId, (counts.get(ev.jobId) || 0) + 1);
+    }
+    return counts;
   }, [shareEvents]);
 
   const handleSaveJob = async (e: React.FormEvent) => {
@@ -426,16 +458,26 @@ export function EmployerJobManager({
                   </CardDescription>
                 </div>
                 {editingJob && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setEditingJob(null);
-                      setForm(INITIAL_FORM);
-                    }}
-                  >
-                    {lang === 'en' ? 'Cancel Edit' : 'إلغاء التعديل'}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSharingJob(editingJob)}
+                    >
+                      <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'en' ? 'Share Post' : 'مشاركة الإعلان'}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setEditingJob(null);
+                        setForm(INITIAL_FORM);
+                      }}
+                    >
+                      {lang === 'en' ? 'Cancel Edit' : 'إلغاء التعديل'}
+                    </Button>
+                  </div>
                 )}
               </div>
             </CardHeader>
@@ -894,6 +936,24 @@ export function EmployerJobManager({
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setSharingJob(job)}
+                              title={
+                                lang === 'en'
+                                  ? 'Share this job post on social media'
+                                  : 'مشاركة هذه الوظيفة عبر وسائل التواصل'
+                              }
+                            >
+                              <Share2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                              <span>{lang === 'en' ? 'Share' : 'مشاركة'}</span>
+                              {(sharesByJobId.get(job.id) ?? 0) > 0 && (
+                                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                  ({sharesByJobId.get(job.id)})
+                                </span>
+                              )}
+                            </Button>
                             <Button size="sm" variant="outline" onClick={() => handleEdit(job)}>
                               {lang === 'en' ? 'Edit' : 'تعديل'}
                             </Button>
@@ -1291,6 +1351,14 @@ export function EmployerJobManager({
           </div>
         )}
       </ProtectedRoute>
+
+      <ShareJobDialog
+        lang={lang}
+        job={sharingJob}
+        onClose={() => setSharingJob(null)}
+        onPushToast={onPushToast}
+        onShareLogged={() => void refreshShareEvents()}
+      />
     </section>
   );
 }

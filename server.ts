@@ -381,6 +381,50 @@ const RESUME_BANK_GEMINI_SCHEMA = {
   },
 };
 
+async function geminiAiPrefillIntake(
+  ai: GoogleGenAI,
+  contentParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>
+): Promise<Record<string, unknown>> {
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: { parts: contentParts },
+    config: {
+      temperature: 0,
+      systemInstruction:
+        'Extract ONLY facts present in the CV for the BuildHire employer upload form. Return clean JSON matching the schema. Map city strictly to "Cairo", "Giza", or "Out of Cairo" (use "Out of Cairo" for Alexandria, Delta, Canal, Upper Egypt, or outside Cairo/Giza; "" if unknown). Map englishLevel strictly to one of "Basic", "Good", "Very Good", "Fluent", "Native", or "". Map softwareSkills to applicable values from ["Office", "PDF", "SharePoint", "ERP", "Shop Drawing", "Planning"] (or ["None"] only if none apply). Include up to 3 most recent experiences.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          candidateName: { type: Type.STRING },
+          jobTitle: { type: Type.STRING },
+          dateOfBirth: { type: Type.STRING },
+          area: { type: Type.STRING },
+          city: { type: Type.STRING },
+          educationMajor: { type: Type.STRING },
+          englishLevel: { type: Type.STRING },
+          softwareSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+          experiences: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                job: { type: Type.STRING },
+                company: { type: Type.STRING },
+                start: { type: Type.STRING },
+                end: { type: Type.STRING },
+              },
+            },
+          },
+          notes: { type: Type.STRING },
+        },
+      },
+    },
+  });
+
+  return parseJsonFromModelText((response.text ?? '{}').trim());
+}
+
 async function callAnthropicMessages(params: {
   apiKey: string;
   body: Record<string, unknown>;
@@ -2266,6 +2310,219 @@ export async function createBuildHireApp(options?: {
         res.json({ result, model: 'gemini-4-hydrogen' });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gemini CV screening failed.';
+        res.status(502).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/resumes/prefill-intake',
+    requireVerifiedEmployerOrAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured on the server for CV auto-fill.',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        fileName?: unknown;
+        mimeType?: unknown;
+        fileBase64?: unknown;
+      };
+
+      if (
+        typeof body.fileName !== 'string' ||
+        typeof body.fileBase64 !== 'string' ||
+        body.fileName.trim().length < 2 ||
+        body.fileName.length > 180
+      ) {
+        res.status(400).json({ error: 'Invalid file metadata payload.' });
+        return;
+      }
+
+      const fileName = body.fileName.trim();
+      const rawExt = getResumeFileExtension(fileName);
+      if (!['.pdf', '.docx', '.txt'].includes(rawExt)) {
+        res.status(400).json({
+          error: 'Unsupported file format. Upload a .pdf, .docx, or .txt resume.',
+        });
+        return;
+      }
+
+      const rawBase64 = body.fileBase64.replace(/^data:[^;]+;base64,/, '');
+      if (rawBase64.length > 7_500_000) {
+        res.status(413).json({ error: 'File exceeds the 5 MB upload limit.' });
+        return;
+      }
+
+      const buffer = Buffer.from(rawBase64, 'base64');
+      if (buffer.length === 0 || buffer.length > MAX_RESUME_BYTES) {
+        res.status(400).json({ error: 'Resume file must be between 1 byte and 5 MB.' });
+        return;
+      }
+
+      const scanResult = validateResumeBinaryBuffer(fileName, buffer);
+      if (!scanResult.valid) {
+        res.status(400).json({
+          error: scanResult.reason || 'Invalid file signature detected during security scan.',
+        });
+        return;
+      }
+
+      let contentParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      >;
+      if (scanResult.ext === '.pdf') {
+        contentParts = [
+          {
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: buffer.toString('base64'),
+            },
+          },
+          {
+            text: 'Extract candidate intake fields for the BuildHire employer upload form.',
+          },
+        ];
+      } else if (scanResult.ext === '.docx') {
+        try {
+          const result = await mammoth.extractRawText({ buffer });
+          const text = result.value.trim().slice(0, 20000);
+          if (text.length < 20) {
+            res.status(400).json({ error: 'The uploaded DOCX file contains no readable text.' });
+            return;
+          }
+          contentParts = [
+            {
+              text: `Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${text}`,
+            },
+          ];
+        } catch {
+          res.status(400).json({ error: 'Failed to read DOCX document structure.' });
+          return;
+        }
+      } else {
+        const text = buffer.toString('utf-8').trim().slice(0, 20000);
+        if (text.length < 20) {
+          res.status(400).json({ error: 'The uploaded text file is too short to parse.' });
+          return;
+        }
+        contentParts = [
+          {
+            text: `Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${text}`,
+          },
+        ];
+      }
+
+      try {
+        const response = await geminiAiPrefillIntake(ai, contentParts);
+        res.json({
+          intake: response,
+          model: 'gemini-4-hydrogen',
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'CV intake auto-fill failed.';
+        res.status(502).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/resumes/rank-bank-rows',
+    requireVerifiedEmployerOrAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured on the server for candidate fit ranking.',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        jobTitle?: unknown;
+        jobRequirements?: unknown;
+        rows?: unknown;
+      };
+
+      if (
+        typeof body.jobTitle !== 'string' ||
+        body.jobTitle.trim().length < 2 ||
+        !Array.isArray(body.rows) ||
+        body.rows.length === 0
+      ) {
+        res.status(400).json({ error: 'Target job title and at least 1 candidate row are required.' });
+        return;
+      }
+
+      const jobTitle = body.jobTitle.trim().slice(0, 180);
+      const jobRequirements =
+        typeof body.jobRequirements === 'string' ? body.jobRequirements.trim().slice(0, 2000) : '';
+      const compactRows = body.rows.slice(0, 30).map((raw) => {
+        const r = (raw ?? {}) as Record<string, unknown>;
+        return {
+          id: typeof r.id === 'string' ? r.id.slice(0, 128) : '',
+          applicantName: typeof r.applicantName === 'string' ? r.applicantName.slice(0, 140) : '',
+          latestJobTitle: typeof r.latestJobTitle === 'string' ? r.latestJobTitle.slice(0, 140) : '',
+          totalYearsExperience:
+            typeof r.totalYearsExperience === 'string' ? r.totalYearsExperience.slice(0, 40) : '',
+          educationDegree:
+            typeof r.educationDegree === 'string' ? r.educationDegree.slice(0, 140) : '',
+          major: typeof r.major === 'string' ? r.major.slice(0, 140) : '',
+          addressCity: typeof r.addressCity === 'string' ? r.addressCity.slice(0, 80) : '',
+          skillsLanguage:
+            typeof r.skillsLanguage === 'string' ? r.skillsLanguage.slice(0, 200) : '',
+          skillsSoftware:
+            typeof r.skillsSoftware === 'string' ? r.skillsSoftware.slice(0, 300) : '',
+          skillsTechnical:
+            typeof r.skillsTechnical === 'string' ? r.skillsTechnical.slice(0, 300) : '',
+        };
+      });
+
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Rank each candidate below (0-100) for the open role "${jobTitle}".\nJob Requirements: ${jobRequirements || 'Relevant technical/site experience, software proficiency, and language readiness.'}\n\nCandidates JSON:\n${JSON.stringify(compactRows)}`,
+          config: {
+            temperature: 0,
+            systemInstruction:
+              'You are an executive construction & corporate HR screener. Return an objective matchScore (0-100), recommendation enum, and concise 1-sentence rationale for every candidate ID provided.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                rankings: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      matchScore: { type: Type.NUMBER },
+                      recommendation: {
+                        type: Type.STRING,
+                        enum: ['STRONG_FIT', 'GOOD_FIT', 'PARTIAL_FIT', 'LOW_FIT'],
+                      },
+                      rationale: { type: Type.STRING },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        const parsed = parseJsonFromModelText((response.text ?? '{}').trim()) as {
+          rankings?: unknown[];
+        };
+        res.json({
+          rankings: Array.isArray(parsed.rankings) ? parsed.rankings : [],
+          model: 'gemini-4-hydrogen',
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gemini candidate ranking failed.';
         res.status(502).json({ error: message });
       }
     }

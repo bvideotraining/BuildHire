@@ -386,6 +386,8 @@ export async function extractResumeAndSaveRow(params: {
   sourceResume: ResumeVersionDoc | EmployerResumeDoc;
   actorUid: string;
   providerPref?: ExcelExtractionProviderPreference;
+  targetRowId?: string;
+  createSeparateRow?: boolean;
 }): Promise<ResumeBankExtractionRow> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
@@ -504,29 +506,46 @@ export async function extractResumeAndSaveRow(params: {
   }
 
   // Deterministic row ID per source resume avoids duplicate pile-up when re-extracting;
-  // check both query and deterministic doc lookup so an existing doc always uses updateDoc.
+  // callers can also supply targetRowId or createSeparateRow when resolving duplicate matches.
   const cleanSourceResumeId = sanitizeId(sourceResumeId);
   const deterministicId = sanitizeId(
     `rbk_${sourceSectionCode(params.sourceSection)}_${cleanSourceResumeId}`
   );
-  const existingSnap = await getDocs(
-    query(
-      collection(db, 'resumeBankExtractions'),
-      where('sourceResumeId', '==', cleanSourceResumeId)
-    )
-  ).catch(() => null);
 
-  let existingDocSnap = existingSnap?.docs[0] ?? null;
-  if (!existingDocSnap) {
-    const directSnap = await getDoc(doc(db, 'resumeBankExtractions', deterministicId)).catch(
-      () => null
-    );
-    if (directSnap && directSnap.exists()) {
-      existingDocSnap = directSnap;
+  let existingDocSnap = null;
+  if (!params.createSeparateRow) {
+    if (params.targetRowId) {
+      const targetedSnap = await getDoc(
+        doc(db, 'resumeBankExtractions', sanitizeId(params.targetRowId))
+      ).catch(() => null);
+      if (targetedSnap && targetedSnap.exists()) {
+        existingDocSnap = targetedSnap;
+      }
+    } else {
+      const existingSnap = await getDocs(
+        query(
+          collection(db, 'resumeBankExtractions'),
+          where('sourceResumeId', '==', cleanSourceResumeId)
+        )
+      ).catch(() => null);
+
+      existingDocSnap = existingSnap?.docs[0] ?? null;
+      if (!existingDocSnap) {
+        const directSnap = await getDoc(doc(db, 'resumeBankExtractions', deterministicId)).catch(
+          () => null
+        );
+        if (directSnap && directSnap.exists()) {
+          existingDocSnap = directSnap;
+        }
+      }
     }
   }
 
-  const rowId = existingDocSnap ? existingDocSnap.id : deterministicId;
+  const rowId = existingDocSnap
+    ? existingDocSnap.id
+    : params.createSeparateRow
+      ? sanitizeId(`${deterministicId}_${Date.now().toString(36)}`)
+      : deterministicId;
   const existingExtractedByUid = existingDocSnap
     ? ((existingDocSnap.data() as ResumeBankExtractionFirestoreDoc).extractedByUid || params.actorUid)
     : params.actorUid;

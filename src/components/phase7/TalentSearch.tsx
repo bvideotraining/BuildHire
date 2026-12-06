@@ -37,6 +37,11 @@ import {
   sanitizeLinkedinProfileUrl,
   sanitizeProfileImageUrl,
 } from '../../lib/resumeProfileBuilder';
+import {
+  buildPublicProfileUrl,
+  dispatchOpenPublicProfile,
+  resolveEffectiveProfileSlug,
+} from '../../lib/publicProfile';
 import { formatNotificationOutcomeSummary } from '../../lib/notificationService';
 import { ProtectedRoute } from '../phase4/ProtectedRoute';
 import { Button } from '../ui/button';
@@ -622,6 +627,31 @@ function TalentDirectoryInner({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={buildPublicProfileUrl(
+                          resolveEffectiveProfileSlug({
+                            profileSlug: cand.profileSlug,
+                            displayName: cand.displayName,
+                            uid: cand.uid,
+                          })
+                        )}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                            e.preventDefault();
+                            dispatchOpenPublicProfile(
+                              resolveEffectiveProfileSlug({
+                                profileSlug: cand.profileSlug,
+                                displayName: cand.displayName,
+                                uid: cand.uid,
+                              })
+                            );
+                          }
+                        }}
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-secondary/50 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap shrink-0"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Full CV Page' : 'صفحة السيرة'}</span>
+                      </a>
                       <Button
                         size="sm"
                         variant="ghost"
@@ -1037,6 +1067,32 @@ function TalentDirectoryInner({
               )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+              <a
+                href={buildPublicProfileUrl(
+                  resolveEffectiveProfileSlug({
+                    profileSlug: detailCandidate.profileSlug,
+                    displayName: detailCandidate.displayName,
+                    uid: detailCandidate.uid,
+                  })
+                )}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setDetailCandidate(null);
+                    dispatchOpenPublicProfile(
+                      resolveEffectiveProfileSlug({
+                        profileSlug: detailCandidate.profileSlug,
+                        displayName: detailCandidate.displayName,
+                        uid: detailCandidate.uid,
+                      })
+                    );
+                  }
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-secondary/50 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span>{lang === 'en' ? 'Open Full-Page CV' : 'فتح صفحة السيرة الكاملة'}</span>
+              </a>
               <Button
                 size="sm"
                 variant="outline"

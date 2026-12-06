@@ -63,6 +63,13 @@
         "technicalSkillsText": { "type": "string", "maxLength": 600 },
         "detailedResumeId": { "type": "string", "maxLength": 128 },
         "resumeTemplateId": { "type": "string", "maxLength": 40 },
+        "profileSlug": { "type": "string", "maxLength": 80, "pattern": "^(|[a-z0-9]+(-[a-z0-9]+)*)$" },
+        "profileThemeId": {
+          "type": "string",
+          "enum": ["", "cobalt-horizon", "emerald-architect", "terracotta-studio", "indigo-executive", "amber-industrial"]
+        },
+        "defaultExpectedSalary": { "type": "number" },
+        "defaultCoverPitch": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1075,6 +1082,7 @@
         "candidateName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "jobId": { "type": "string", "maxLength": 128 },
         "jobTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "categorySlug": { "type": "string", "maxLength": 80 },
         "area": { "type": "string", "maxLength": 120 },
         "mobileNo": { "type": "string", "maxLength": 40 },
         "currentStatus": { "type": "string", "enum": ["Call", "Online", "Office"] },
@@ -1133,6 +1141,47 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "InterviewSalaryBucket": {
+      "title": "InterviewSalaryBucket",
+      "description": "Anonymized compensation bucket aggregated from Interview Monitor records by category, experience tier, and pipeline stage group.",
+      "type": "object",
+      "properties": {
+        "categorySlug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "experienceLevel": { "type": "string", "enum": ["ENTRY", "MID", "SENIOR", "LEAD"] },
+        "stageGroup": { "type": "string", "enum": ["ACTIVE", "OFFER_HIRED", "CLOSED"] },
+        "sampleCount": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "currentSalarySum": { "type": "number", "minimum": 0 },
+        "currentSalaryCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "expectedSalarySum": { "type": "number", "minimum": 0 },
+        "expectedSalaryCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "minSalary": { "type": "number", "minimum": 0 },
+        "maxSalary": { "type": "number", "minimum": 0 }
+      },
+      "required": [
+        "categorySlug",
+        "experienceLevel",
+        "stageGroup",
+        "sampleCount",
+        "currentSalarySum",
+        "currentSalaryCount",
+        "expectedSalarySum",
+        "expectedSalaryCount",
+        "minSalary",
+        "maxSalary"
+      ]
+    },
+    "InterviewSalarySummary": {
+      "title": "InterviewSalarySummary",
+      "description": "Employer-published anonymized category salary benchmark summary computed from Interview Monitor & Decision Log without candidate PII.",
+      "type": "object",
+      "properties": {
+        "employerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordCount": { "type": "integer", "minimum": 0, "maximum": 50000 },
+        "buckets": { "type": "array", "maxItems": 120, "items": { "$ref": "#/entities/InterviewSalaryBucket" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employerUid", "recordCount", "buckets", "updatedAt"]
     },
     "AdminRecord": {
       "title": "AdminRecord",
@@ -1430,6 +1479,10 @@
     "/resumeBankExtractions/{rowId}": {
       "schema": { "$ref": "#/entities/ResumeBankExtraction" },
       "description": "Persistent Google Sheets-style structured resume extraction rows shared across verified employers and admins."
+    },
+    "/interviewSalarySummaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/InterviewSalarySummary" },
+      "description": "Public anonymized salary trend aggregates per employer computed from Interview Monitor & Decision Log with zero candidate PII."
     }
   }
 }

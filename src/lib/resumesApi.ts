@@ -583,6 +583,121 @@ export async function screenCandidateViaApi(params: {
   };
 }
 
+export interface EmployerIntakePrefillResult {
+  candidateName?: string;
+  jobTitle?: string;
+  dateOfBirth?: string;
+  area?: string;
+  city?: string;
+  educationMajor?: string;
+  englishLevel?: string;
+  softwareSkills?: string[];
+  experiences?: Array<{ job?: string; company?: string; start?: string; end?: string }>;
+  notes?: string;
+}
+
+export async function prefillEmployerIntakeViaApi(
+  file: File
+): Promise<{ intake: EmployerIntakePrefillResult; model: string }> {
+  const idToken = await getVerifiedIdToken();
+  const fileBase64 = await readFileAsBase64(file);
+
+  const response = await fetch('/api/resumes/prefill-intake', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      fileBase64,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    intake?: EmployerIntakePrefillResult;
+    model?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `CV auto-fill failed (${response.status}).`);
+  }
+
+  return {
+    intake: payload.intake ?? {},
+    model: payload.model || 'gemini-4-hydrogen',
+  };
+}
+
+export interface ResumeBankRankInputRow {
+  id: string;
+  applicantName: string;
+  latestJobTitle: string;
+  totalYearsExperience: string;
+  educationDegree: string;
+  major: string;
+  addressCity: string;
+  skillsLanguage: string;
+  skillsSoftware: string;
+  skillsTechnical: string;
+}
+
+export interface ResumeBankRankResultItem {
+  id: string;
+  matchScore: number;
+  recommendation: FitRecommendation;
+  rationale: string;
+}
+
+export async function rankResumeBankRowsViaApi(params: {
+  jobTitle: string;
+  jobRequirements?: string;
+  rows: ResumeBankRankInputRow[];
+}): Promise<{ rankings: ResumeBankRankResultItem[]; model: string }> {
+  const idToken = await getVerifiedIdToken();
+
+  const response = await fetch('/api/resumes/rank-bank-rows', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    rankings?: Array<Partial<ResumeBankRankResultItem>>;
+    model?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Candidate fit ranking failed (${response.status}).`);
+  }
+
+  const normalized: ResumeBankRankResultItem[] = (payload.rankings || [])
+    .filter((item): item is Partial<ResumeBankRankResultItem> & { id: string } => typeof item.id === 'string' && Boolean(item.id))
+    .map((item) => ({
+      id: item.id,
+      matchScore: Math.max(0, Math.min(100, Math.round(Number(item.matchScore) || 0))),
+      recommendation:
+        item.recommendation === 'STRONG_FIT' ||
+        item.recommendation === 'GOOD_FIT' ||
+        item.recommendation === 'PARTIAL_FIT' ||
+        item.recommendation === 'LOW_FIT'
+          ? item.recommendation
+          : 'PARTIAL_FIT',
+      rationale: typeof item.rationale === 'string' ? item.rationale.trim() : '',
+    }));
+
+  return {
+    rankings: normalized,
+    model: payload.model || 'gemini-4-hydrogen',
+  };
+}
+
 export async function fetchMyResumes(ownerUid: string): Promise<ResumeVersionDoc[]> {
   const path = `resumes?ownerUid=${ownerUid}`;
   try {

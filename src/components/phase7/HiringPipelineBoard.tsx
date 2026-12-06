@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  CalendarPlus,
+  Columns3,
   Download,
+  ExternalLink,
   Kanban,
+  List,
   MessageSquare,
 } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import { useAuth } from '../../context/AuthContext';
 import { downloadResumeBinaryFile } from '../../lib/binaryStorage';
+import {
+  buildGoogleCalendarUrl,
+  downloadInterviewIcsFile,
+} from '../../lib/calendarInvite';
 import {
   bulkUpdateApplicationStatus,
   subscribeEmployerApplications,
@@ -60,6 +68,14 @@ function HiringPipelineInner({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkTarget, setBulkTarget] = useState<ApplicationStatus>('SHORTLISTED');
   const [applyingBulk, setApplyingBulk] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'columns'>('list');
+
+  const getNextDayIso = () => {
+    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+  };
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -177,9 +193,37 @@ function HiringPipelineInner({
                 : 'انقل المتقدمين بين مراحل التوظيف وراجع إجابات الفرز ومصدر التقديم وابدأ المراسلة.'}
             </CardDescription>
           </div>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {applications.length} {lang === 'en' ? 'applicants' : 'متقدم'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {applications.length} {lang === 'en' ? 'applicants' : 'متقدم'}
+            </span>
+            <div className="inline-flex items-center rounded-lg border border-border bg-secondary p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  viewMode === 'list'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{lang === 'en' ? 'List' : 'قائمة'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('columns')}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  viewMode === 'columns'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{lang === 'en' ? 'Columns' : 'أعمدة'}</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary p-1">
@@ -304,113 +348,317 @@ function HiringPipelineInner({
               )}
             </div>
 
-            {filteredApps.map((app) => {
-              const stageMeta =
-                PIPELINE_STAGES.find((s) => s.status === app.status) || PIPELINE_STAGES[0];
-              const checked = selectedIds.includes(app.id);
-              return (
-                <div
-                  key={app.id}
-                  className={`flex flex-col justify-between gap-4 rounded-xl border p-4 md:flex-row md:items-center ${
-                    checked ? 'border-primary bg-primary/5' : 'border-border bg-secondary/20'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5">
-                    <div className="pt-1">
-                      <Checkbox
-                        ariaLabel={`Select ${app.applicantName}`}
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedIds((prev) =>
-                            prev.includes(app.id)
-                              ? prev.filter((id) => id !== app.id)
-                              : [...prev, app.id]
-                          )
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-display text-sm font-semibold text-foreground">
-                          {app.applicantName}
-                        </p>
-                        <StatusMarker tone={stageMeta.tone}>{stageMeta[lang]}</StatusMarker>
+            {viewMode === 'columns' ? (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {PIPELINE_STAGES.filter(
+                  (stage) => stageFilter === 'ALL' || stage.status === stageFilter
+                ).map((stage) => {
+                  const stageApps = filteredApps.filter((a) => a.status === stage.status);
+                  return (
+                    <div
+                      key={stage.status}
+                      className="flex flex-col gap-2.5 rounded-xl border border-border bg-secondary/30 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+                        <StatusMarker tone={stage.tone}>{stage[lang]}</StatusMarker>
+                        <span className="font-mono text-xs font-semibold tabular-nums text-muted-foreground">
+                          {stageApps.length}
+                        </span>
                       </div>
-                      <p className="text-xs text-muted-foreground tabular-nums">
-                        {app.jobTitle} · {app.applicantSpecialization} · {app.expectedSalary.toLocaleString()} L.E. · UTM:{' '}
-                        {app.utmSource}
-                      </p>
-                      {app.screeningAnswer && (
-                        <p className="text-xs text-foreground">
-                          <span className="font-semibold">
-                            {lang === 'en' ? 'Screening: ' : 'إجابة الفرز: '}
-                          </span>
-                          {app.screeningAnswer}
+
+                      {stageApps.length === 0 ? (
+                        <p className="py-4 text-center text-xs text-muted-foreground">
+                          {lang === 'en' ? 'No candidates' : 'لا يوجد متقدمون'}
                         </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {stageApps.map((app) => {
+                            const checked = selectedIds.includes(app.id);
+                            const defaultInvite = {
+                              id: app.id,
+                              candidateName: app.applicantName,
+                              jobTitle: app.jobTitle,
+                              area: app.companyName,
+                              interviewDate: getNextDayIso(),
+                              interviewTime: '10:00',
+                              mode: 'Interview',
+                              notes: app.screeningAnswer || undefined,
+                            };
+                            return (
+                              <div
+                                key={app.id}
+                                className={`space-y-2.5 rounded-lg border bg-card p-3 ${
+                                  checked ? 'border-primary bg-primary/5' : 'border-border'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2">
+                                  <div className="pt-0.5">
+                                    <Checkbox
+                                      ariaLabel={`Select ${app.applicantName}`}
+                                      checked={checked}
+                                      onChange={() =>
+                                        setSelectedIds((prev) =>
+                                          prev.includes(app.id)
+                                            ? prev.filter((id) => id !== app.id)
+                                            : [...prev, app.id]
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <p className="truncate font-display text-sm font-semibold text-foreground">
+                                      {app.applicantName}
+                                    </p>
+                                    <p className="truncate text-xs text-muted-foreground">
+                                      {app.jobTitle}
+                                    </p>
+                                    <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                      {app.expectedSalary.toLocaleString()} L.E. · UTM: {app.utmSource}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Select
+                                    inputSize="sm"
+                                    className="min-w-[120px] flex-1"
+                                    aria-label={lang === 'en' ? 'Update hiring stage' : 'تغيير مرحلة التوظيف'}
+                                    disabled={updatingId === app.id}
+                                    value={app.status}
+                                    onChange={(e) =>
+                                      void handleStageChange(app, e.target.value as ApplicationStatus)
+                                    }
+                                  >
+                                    {PIPELINE_STAGES.map((st) => (
+                                      <option key={st.status} value={st.status}>
+                                        {st[lang]}
+                                      </option>
+                                    ))}
+                                  </Select>
+                                  {app.status !== 'INTERVIEW' && app.status !== 'HIRED' && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={updatingId === app.id}
+                                      onClick={() => void handleStageChange(app, 'INTERVIEW')}
+                                    >
+                                      <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>{lang === 'en' ? 'Interview' : 'مقابلة'}</span>
+                                    </Button>
+                                  )}
+                                  {app.status === 'INTERVIEW' && (
+                                    <>
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => {
+                                          const fileName = downloadInterviewIcsFile(defaultInvite);
+                                          onPushToast({
+                                            tone: 'success',
+                                            title:
+                                              lang === 'en'
+                                                ? 'Calendar Invite Downloaded'
+                                                : 'تم تنزيل دعوة التقويم',
+                                            message: fileName,
+                                          });
+                                        }}
+                                      >
+                                        <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>.ics</span>
+                                      </Button>
+                                      <a
+                                        href={buildGoogleCalendarUrl(defaultInvite)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground hover:bg-secondary"
+                                      >
+                                        <span>{lang === 'en' ? 'Google Cal' : 'تقويم جوجل'}</span>
+                                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                      </a>
+                                    </>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => void handleMessageApplicant(app)}
+                                  >
+                                    <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
-                  </div>
+                  );
+                })}
+              </div>
+            ) : (
+              filteredApps.map((app) => {
+                const stageMeta =
+                  PIPELINE_STAGES.find((s) => s.status === app.status) || PIPELINE_STAGES[0];
+                const checked = selectedIds.includes(app.id);
+                const defaultInvite = {
+                  id: app.id,
+                  candidateName: app.applicantName,
+                  jobTitle: app.jobTitle,
+                  area: app.companyName,
+                  interviewDate: getNextDayIso(),
+                  interviewTime: '10:00',
+                  mode: 'Interview',
+                  notes: app.screeningAnswer || undefined,
+                };
+                return (
+                  <div
+                    key={app.id}
+                    className={`flex flex-col justify-between gap-4 rounded-xl border p-4 md:flex-row md:items-center ${
+                      checked ? 'border-primary bg-primary/5' : 'border-border bg-secondary/20'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div className="pt-1">
+                        <Checkbox
+                          ariaLabel={`Select ${app.applicantName}`}
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedIds((prev) =>
+                              prev.includes(app.id)
+                                ? prev.filter((id) => id !== app.id)
+                                : [...prev, app.id]
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-display text-sm font-semibold text-foreground">
+                            {app.applicantName}
+                          </p>
+                          <StatusMarker tone={stageMeta.tone}>{stageMeta[lang]}</StatusMarker>
+                        </div>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {app.jobTitle} · {app.applicantSpecialization} · {app.expectedSalary.toLocaleString()} L.E. · UTM:{' '}
+                          {app.utmSource}
+                        </p>
+                        {app.screeningAnswer && (
+                          <p className="text-xs text-foreground">
+                            <span className="font-semibold">
+                              {lang === 'en' ? 'Screening: ' : 'إجابة الفرز: '}
+                            </span>
+                            {app.screeningAnswer}
+                          </p>
+                        )}
+                      </div>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {app.resumeId && app.hasStoredFile && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {app.resumeId && app.hasStoredFile && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            if (!app.resumeId) return;
+                            try {
+                              const res = await downloadResumeBinaryFile({
+                                resumeId: app.resumeId,
+                                fileName: app.resumeFileName,
+                              });
+                              onPushToast({
+                                tone: 'success',
+                                title: lang === 'en' ? 'CV Downloaded' : 'تم تنزيل السيرة',
+                                message: res.fileName,
+                              });
+                            } catch (err) {
+                              onPushToast({
+                                tone: 'warning',
+                                title: lang === 'en' ? 'Download Failed' : 'فشل التنزيل',
+                                message:
+                                  err instanceof Error ? err.message : 'Unable to download CV.',
+                              });
+                            }
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{lang === 'en' ? 'Download CV' : 'تنزيل CV'}</span>
+                        </Button>
+                      )}
+
+                      {app.status !== 'INTERVIEW' && app.status !== 'HIRED' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={updatingId === app.id}
+                          onClick={() => void handleStageChange(app, 'INTERVIEW')}
+                        >
+                          <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {lang === 'en' ? 'Move to Interview' : 'نقل للمقابلة'}
+                          </span>
+                        </Button>
+                      )}
+
+                      {app.status === 'INTERVIEW' && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const fileName = downloadInterviewIcsFile(defaultInvite);
+                              onPushToast({
+                                tone: 'success',
+                                title:
+                                  lang === 'en'
+                                    ? 'Calendar Invite Downloaded'
+                                    : 'تم تنزيل دعوة التقويم',
+                                message: fileName,
+                              });
+                            }}
+                          >
+                            <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>.ics</span>
+                          </Button>
+                          <a
+                            href={buildGoogleCalendarUrl(defaultInvite)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-secondary"
+                          >
+                            <span>{lang === 'en' ? 'Google Cal' : 'تقويم جوجل'}</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        </>
+                      )}
+
+                      <Select
+                        inputSize="sm"
+                        aria-label={lang === 'en' ? 'Update hiring stage' : 'تغيير مرحلة التوظيف'}
+                        disabled={updatingId === app.id}
+                        value={app.status}
+                        onChange={(e) =>
+                          void handleStageChange(app, e.target.value as ApplicationStatus)
+                        }
+                      >
+                        {PIPELINE_STAGES.map((stage) => (
+                          <option key={stage.status} value={stage.status}>
+                            {stage[lang]}
+                          </option>
+                        ))}
+                      </Select>
+
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={async () => {
-                          if (!app.resumeId) return;
-                          try {
-                            const res = await downloadResumeBinaryFile({
-                              resumeId: app.resumeId,
-                              fileName: app.resumeFileName,
-                            });
-                            onPushToast({
-                              tone: 'success',
-                              title: lang === 'en' ? 'CV Downloaded' : 'تم تنزيل السيرة',
-                              message: res.fileName,
-                            });
-                          } catch (err) {
-                            onPushToast({
-                              tone: 'warning',
-                              title: lang === 'en' ? 'Download Failed' : 'فشل التنزيل',
-                              message:
-                                err instanceof Error ? err.message : 'Unable to download CV.',
-                            });
-                          }
-                        }}
+                        onClick={() => void handleMessageApplicant(app)}
                       >
-                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{lang === 'en' ? 'Download CV' : 'تنزيل CV'}</span>
+                        <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Message' : 'مراسلة'}</span>
                       </Button>
-                    )}
-
-                    <Select
-                      inputSize="sm"
-                      aria-label={lang === 'en' ? 'Update hiring stage' : 'تغيير مرحلة التوظيف'}
-                      disabled={updatingId === app.id}
-                      value={app.status}
-                      onChange={(e) =>
-                        void handleStageChange(app, e.target.value as ApplicationStatus)
-                      }
-                    >
-                      {PIPELINE_STAGES.map((stage) => (
-                        <option key={stage.status} value={stage.status}>
-                          {stage[lang]}
-                        </option>
-                      ))}
-                    </Select>
-
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleMessageApplicant(app)}
-                    >
-                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{lang === 'en' ? 'Message' : 'مراسلة'}</span>
-                    </Button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         )}
       </CardContent>

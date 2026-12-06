@@ -3,6 +3,7 @@ import {
   Briefcase,
   Camera,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -10,8 +11,10 @@ import {
   FileDown,
   FilePlus2,
   Gauge,
+  Globe,
   Linkedin,
   Loader2,
+  Palette,
   Plus,
   Save,
   ShieldAlert,
@@ -68,6 +71,16 @@ import {
   type ResumeVersionDoc,
   type ResumeVersionInput,
 } from '../../lib/resumesApi';
+import {
+  buildPublicProfileUrl,
+  dispatchOpenPublicProfile,
+  generateDefaultProfileSlug,
+  PUBLIC_PROFILE_THEMES,
+  resolveEffectiveProfileSlug,
+  resolvePublicProfileThemeId,
+  sanitizeCustomProfileSlug,
+  type PublicProfileThemeId,
+} from '../../lib/publicProfile';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import type { ToastItem } from '../ui/feedback-data';
@@ -184,6 +197,8 @@ export function ResumeBuilderAts({
     DEFAULT_EXPERIENCE_ENTRIES
   );
   const [profilePrivacy, setProfilePrivacy] = useState<ProfilePrivacy>('EMPLOYERS_ONLY');
+  const [profileSlug, setProfileSlug] = useState<string>('');
+  const [profileThemeId, setProfileThemeId] = useState<PublicProfileThemeId>('cobalt-horizon');
   const [existingProfile, setExistingProfile] = useState<SeekerProfileDoc | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [hydratedUid, setHydratedUid] = useState<string | null>(null);
@@ -357,6 +372,14 @@ export function ResumeBuilderAts({
       if (profile) {
         setExistingProfile(profile);
         setProfilePrivacy(profile.privacy || 'EMPLOYERS_ONLY');
+        setProfileSlug(
+          profile.profileSlug || generateDefaultProfileSlug(profile.displayName, user.uid)
+        );
+        setProfileThemeId(resolvePublicProfileThemeId(profile.profileThemeId));
+      } else {
+        setProfileSlug(
+          generateDefaultProfileSlug(userDoc?.displayName || user.displayName || '', user.uid)
+        );
       }
 
       // Only populate builder automatically if user hasn't picked a saved/parsed CV
@@ -776,6 +799,11 @@ export function ResumeBuilderAts({
         phone2: resumePayload.phone2,
       });
 
+      const nextProfileSlug =
+        sanitizeCustomProfileSlug(profileSlug) ||
+        sanitizeCustomProfileSlug(existingProfile?.profileSlug) ||
+        generateDefaultProfileSlug(resumePayload.fullName, user.uid);
+
       const savedProfile = await saveSeekerProfile(user.uid, {
         displayName: resumePayload.fullName,
         jobTitle: resumePayload.jobTitle || '',
@@ -812,9 +840,12 @@ export function ResumeBuilderAts({
         technicalSkillsText: resumePayload.technicalSkillsText || '',
         detailedResumeId: savedResume.id,
         resumeTemplateId: chosenTemplate,
+        profileSlug: nextProfileSlug,
+        profileThemeId,
       });
 
       setExistingProfile(savedProfile);
+      setProfileSlug(savedProfile.profileSlug || nextProfileSlug);
       setDraft(savedResume);
       onSavedVersion(savedResume);
 
@@ -1523,6 +1554,126 @@ export function ResumeBuilderAts({
               <span className="text-xs text-muted-foreground">
                 {lang === 'ar' ? activeTemplateDef.nameAr : activeTemplateDef.nameEn}
               </span>
+            </div>
+
+            {/* Public LinkedIn-Style Profile URL & Colorful Template */}
+            <div className="space-y-3 border-t border-border/70 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Globe className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>
+                    {lang === 'en'
+                      ? 'Public Full-Page LinkedIn CV URL & Colorful Template'
+                      : 'رابط صفحة السيرة الذاتية العامة والقالب الملون'}
+                  </span>
+                </span>
+                {existingProfile && (
+                  <a
+                    href={buildPublicProfileUrl(
+                      resolveEffectiveProfileSlug({
+                        profileSlug: profileSlug || existingProfile.profileSlug,
+                        displayName: existingProfile.displayName,
+                        uid: existingProfile.uid,
+                      })
+                    )}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                        e.preventDefault();
+                        dispatchOpenPublicProfile(
+                          resolveEffectiveProfileSlug({
+                            profileSlug: profileSlug || existingProfile.profileSlug,
+                            displayName: existingProfile.displayName,
+                            uid: existingProfile.uid,
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{lang === 'en' ? 'Open Full-Page CV' : 'فتح صفحة السيرة الكاملة'}</span>
+                  </a>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="bld-profile-slug">
+                    {lang === 'en' ? 'Custom Profile URL Slug' : 'معرّف الرابط المخصص'}
+                  </Label>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      id="bld-profile-slug"
+                      value={profileSlug}
+                      onChange={(e) =>
+                        setProfileSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))
+                      }
+                      placeholder={generateDefaultProfileSlug(draft.fullName, user?.uid)}
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const effective = resolveEffectiveProfileSlug({
+                          profileSlug,
+                          displayName: draft.fullName,
+                          uid: user?.uid,
+                        });
+                        const shareUrl = buildPublicProfileUrl(effective);
+                        void navigator.clipboard.writeText(shareUrl);
+                        onPushToast({
+                          tone: 'success',
+                          title: lang === 'en' ? 'Profile URL Copied' : 'تم نسخ الرابط',
+                          message: shareUrl,
+                        });
+                      }}
+                      title={lang === 'en' ? 'Copy profile URL' : 'نسخ الرابط'}
+                    >
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="flex items-center gap-1.5">
+                    <Palette className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span>
+                      {lang === 'en' ? 'Full-Page Color Template' : 'لون قالب الصفحة الكاملة'}
+                    </span>
+                  </Label>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {PUBLIC_PROFILE_THEMES.map((tpl) => {
+                      const selected = profileThemeId === tpl.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => setProfileThemeId(tpl.id)}
+                          title={lang === 'ar' ? tpl.nameAr : tpl.nameEn}
+                          aria-pressed={selected}
+                          className={`flex flex-col items-center gap-1 rounded-md border p-1 text-[10px] font-medium transition-all ${
+                            selected
+                              ? 'border-foreground bg-card ring-2 ring-primary/35'
+                              : 'border-border bg-card/60 hover:border-foreground/40'
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-full rounded-xs"
+                            style={{
+                              background: `linear-gradient(135deg, ${tpl.swatchPrimary}, ${tpl.swatchSecondary})`,
+                            }}
+                          />
+                          <span className="w-full truncate text-center">
+                            {(lang === 'ar' ? tpl.nameAr : tpl.nameEn).split(' ')[0]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
 

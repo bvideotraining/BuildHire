@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Circle,
+  ExternalLink,
   FileText,
   GraduationCap,
   ShieldAlert,
@@ -12,6 +13,11 @@ import {
 import type { Lang } from '../../data/productPlan';
 import { useAuth } from '../../context/AuthContext';
 import { getSeekerProfile, type SeekerProfileDoc } from '../../lib/firebase';
+import {
+  buildPublicProfileUrl,
+  dispatchOpenPublicProfile,
+  resolveEffectiveProfileSlug,
+} from '../../lib/publicProfile';
 import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
 import {
   computeDashboardProfileCompletion,
@@ -255,6 +261,34 @@ export function ProfileCompletionBar({
               </button>
             );
           })}
+
+          {seekerProfile && (
+            <a
+              href={buildPublicProfileUrl(
+                resolveEffectiveProfileSlug({
+                  profileSlug: seekerProfile.profileSlug,
+                  displayName: seekerProfile.displayName,
+                  uid: seekerProfile.uid,
+                })
+              )}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                  e.preventDefault();
+                  dispatchOpenPublicProfile(
+                    resolveEffectiveProfileSlug({
+                      profileSlug: seekerProfile.profileSlug,
+                      displayName: seekerProfile.displayName,
+                      uid: seekerProfile.uid,
+                    })
+                  );
+                }
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/35 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/15 whitespace-nowrap shrink-0"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{lang === 'en' ? 'View LinkedIn CV' : 'عرض السيرة كصفحة'}</span>
+            </a>
+          )}
 
           {!isComplete && (
             <Button

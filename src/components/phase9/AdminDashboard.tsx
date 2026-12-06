@@ -757,6 +757,16 @@ export function AdminDashboard({
     [snapshot?.employers]
   );
 
+  const pendingJobs = useMemo(
+    () => (snapshot?.jobs ?? []).filter((j) => j.status === 'DRAFT' || j.status === 'PAUSED'),
+    [snapshot?.jobs]
+  );
+
+  const draftCmsCount = useMemo(
+    () => (snapshot?.cmsBlocks ?? []).filter((b) => b.status === 'DRAFT').length,
+    [snapshot?.cmsBlocks]
+  );
+
   return (
     <ProtectedRoute lang={lang} allowedRoles={['ADMIN']} onRequestAuth={onJumpToAuth}>
       <div className="space-y-8">
@@ -865,6 +875,82 @@ export function AdminDashboard({
             </Button>
           </div>
         </div>
+
+        {snapshot && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('employers');
+                setEmployerFilter('PENDING');
+              }}
+              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-start transition-colors hover:border-primary/50 hover:bg-secondary/40"
+            >
+              <div className="space-y-0.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  {lang === 'en' ? 'Employer Verifications' : 'توثيق الشركات'}
+                </p>
+                <p className="font-mono text-xl font-bold tabular-nums text-foreground">
+                  {pendingEmployersCount}
+                </p>
+              </div>
+              <StatusMarker tone={pendingEmployersCount > 0 ? 'urgent' : 'verified'}>
+                {pendingEmployersCount > 0
+                  ? lang === 'en'
+                    ? 'Review Now'
+                    : 'مراجعة الآن'
+                  : lang === 'en'
+                    ? 'All Clear'
+                    : 'مكتمل'}
+              </StatusMarker>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('jobs');
+                setJobStatusFilter(pendingJobs[0]?.status ?? 'DRAFT');
+              }}
+              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-start transition-colors hover:border-primary/50 hover:bg-secondary/40"
+            >
+              <div className="space-y-0.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  {lang === 'en' ? 'Draft / Paused Jobs' : 'وظائف مسودة / موقوفة'}
+                </p>
+                <p className="font-mono text-xl font-bold tabular-nums text-foreground">
+                  {pendingJobs.length}
+                </p>
+              </div>
+              <StatusMarker tone={pendingJobs.length > 0 ? 'featured' : 'verified'}>
+                {pendingJobs.length > 0
+                  ? lang === 'en'
+                    ? 'Moderate'
+                    : 'مراجعة'
+                  : lang === 'en'
+                    ? 'Up to Date'
+                    : 'محدث'}
+              </StatusMarker>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('cms')}
+              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-start transition-colors hover:border-primary/50 hover:bg-secondary/40"
+            >
+              <div className="space-y-0.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  {lang === 'en' ? 'Draft CMS Blocks' : 'مسودات المحتوى'}
+                </p>
+                <p className="font-mono text-xl font-bold tabular-nums text-foreground">
+                  {draftCmsCount}
+                </p>
+              </div>
+              <StatusMarker tone={draftCmsCount > 0 ? 'neutral' : 'verified'}>
+                {lang === 'en' ? 'Open CMS' : 'فتح المحتوى'}
+              </StatusMarker>
+            </button>
+          </div>
+        )}
 
         {/* Global Admin & CMS Search Bar */}
         {activeTab !== 'settings' && (

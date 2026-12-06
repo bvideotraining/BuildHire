@@ -32,6 +32,7 @@ import {
 import type { EmailLocale } from './emailTemplates';
 
 import type { StructuredExperienceEntry } from './resumeProfileBuilder';
+import { generateDefaultProfileSlug, sanitizeCustomProfileSlug } from './publicProfile';
 
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED';
 
@@ -65,6 +66,8 @@ export interface TalentProfileCard {
   softSkillsText?: string;
   technicalSkillsText?: string;
   resumeTemplateId?: string;
+  profileSlug?: string;
+  profileThemeId?: string;
   source: 'firestore' | 'catalog';
 }
 
@@ -174,6 +177,10 @@ export async function fetchTalentDirectory(isEmployerOrAdmin: boolean): Promise<
           softSkillsText: data.softSkillsText,
           technicalSkillsText: data.technicalSkillsText,
           resumeTemplateId: data.resumeTemplateId,
+          profileSlug:
+            sanitizeCustomProfileSlug(data.profileSlug) ||
+            generateDefaultProfileSlug(data.displayName, data.uid || d.id),
+          profileThemeId: data.profileThemeId,
           source: 'firestore',
         },
         'firestore'
@@ -188,7 +195,17 @@ export async function fetchTalentDirectory(isEmployerOrAdmin: boolean): Promise<
     if (liveUids.has(c.uid)) return false;
     if (!isEmployerOrAdmin && c.privacy !== 'PUBLIC') return false;
     return true;
-  }).map((c) => normalizeToTalentCard({ ...c, source: 'catalog' }, 'catalog'));
+  }).map((c) =>
+    normalizeToTalentCard(
+      {
+        ...c,
+        profileSlug: generateDefaultProfileSlug(c.displayName, c.uid),
+        profileThemeId: 'cobalt-horizon',
+        source: 'catalog',
+      },
+      'catalog'
+    )
+  );
 
   return [...liveCards, ...catalogCards];
 }

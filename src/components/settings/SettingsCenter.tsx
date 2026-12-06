@@ -1359,90 +1359,102 @@ export function SettingsCenter({
                         }
                       />
                     </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="soc-li-url">LinkedIn Company URL</Label>
-                      <Input
-                        id="soc-li-url"
-                        value={socialForm.linkedinPageUrl}
-                        onChange={(e) =>
-                          setSocialForm((p) => ({ ...p, linkedinPageUrl: e.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="soc-fb-url">Facebook Page URL</Label>
-                      <Input
-                        id="soc-fb-url"
-                        value={socialForm.facebookPageUrl}
-                        onChange={(e) =>
-                          setSocialForm((p) => ({ ...p, facebookPageUrl: e.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="soc-x-url">X / Twitter Profile URL</Label>
-                      <Input
-                        id="soc-x-url"
-                        value={socialForm.xProfileUrl}
-                        onChange={(e) =>
-                          setSocialForm((p) => ({ ...p, xProfileUrl: e.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="soc-ig-handle">Instagram Handle</Label>
-                      <Input
-                        id="soc-ig-handle"
-                        value={socialForm.instagramHandle}
-                        onChange={(e) =>
-                          setSocialForm((p) => ({ ...p, instagramHandle: e.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="soc-tg-chan">Telegram Channel</Label>
-                      <Input
-                        id="soc-tg-chan"
-                        value={socialForm.telegramChannel}
-                        onChange={(e) =>
-                          setSocialForm((p) => ({ ...p, telegramChannel: e.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="soc-wa-num">WhatsApp Business Number</Label>
-                      <Input
-                        id="soc-wa-num"
-                        value={socialForm.whatsappBusinessNumber}
-                        onChange={(e) =>
-                          setSocialForm((p) => ({ ...p, whatsappBusinessNumber: e.target.value }))
-                        }
-                      />
-                    </div>
                   </div>
 
-                  <div className="space-y-2.5 border-t border-border pt-4">
-                    <Checkbox
-                      id="soc-qr"
-                      checked={socialForm.includeQrWatermark}
-                      onChange={(v) => setSocialForm((p) => ({ ...p, includeQrWatermark: v }))}
-                      label={
-                        lang === 'en'
-                          ? 'Embed BuildHire QR attribution watermark on 1080×1080 & 1080×1920 share cards'
-                          : 'تضمين رمز QR في بطاقات المشاركة الاجتماعية 1080×1080 و1080×1920'
-                      }
-                    />
-                    <Checkbox
-                      id="soc-utm-auto"
-                      checked={socialForm.autoTrackUtm}
-                      onChange={(v) => setSocialForm((p) => ({ ...p, autoTrackUtm: v }))}
-                      label={
-                        lang === 'en'
-                          ? 'Automatically append UTM parameters & log /shareEvents telemetry'
-                          : 'إرفاق معاملات UTM وتسجيل أحداث المشاركة تلقائياً'
-                      }
-                    />
-                  </div>
+                  <details className="rounded-lg border border-border bg-secondary/25 px-4 py-3">
+                    <summary className="cursor-pointer text-xs font-semibold text-foreground">
+                      {lang === 'en'
+                        ? 'Channel URLs & Attribution Watermark Options (Optional)'
+                        : 'روابط الصفحات الرسمية وخيارات تتبع UTM (اختياري)'}
+                    </summary>
+                    <div className="mt-4 space-y-4 border-t border-border pt-4">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="soc-li-url">LinkedIn Company URL</Label>
+                          <Input
+                            id="soc-li-url"
+                            value={socialForm.linkedinPageUrl}
+                            onChange={(e) =>
+                              setSocialForm((p) => ({ ...p, linkedinPageUrl: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="soc-fb-url">Facebook Page URL</Label>
+                          <Input
+                            id="soc-fb-url"
+                            value={socialForm.facebookPageUrl}
+                            onChange={(e) =>
+                              setSocialForm((p) => ({ ...p, facebookPageUrl: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="soc-x-url">X / Twitter Profile URL</Label>
+                          <Input
+                            id="soc-x-url"
+                            value={socialForm.xProfileUrl}
+                            onChange={(e) =>
+                              setSocialForm((p) => ({ ...p, xProfileUrl: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="soc-ig-handle">Instagram Handle</Label>
+                          <Input
+                            id="soc-ig-handle"
+                            value={socialForm.instagramHandle}
+                            onChange={(e) =>
+                              setSocialForm((p) => ({ ...p, instagramHandle: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="soc-tg-chan">Telegram Channel</Label>
+                          <Input
+                            id="soc-tg-chan"
+                            value={socialForm.telegramChannel}
+                            onChange={(e) =>
+                              setSocialForm((p) => ({ ...p, telegramChannel: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="soc-wa-num">WhatsApp Business Number</Label>
+                          <Input
+                            id="soc-wa-num"
+                            value={socialForm.whatsappBusinessNumber}
+                            onChange={(e) =>
+                              setSocialForm((p) => ({ ...p, whatsappBusinessNumber: e.target.value }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5 border-t border-border pt-3">
+                        <Checkbox
+                          id="soc-qr"
+                          checked={socialForm.includeQrWatermark}
+                          onChange={(v) => setSocialForm((p) => ({ ...p, includeQrWatermark: v }))}
+                          label={
+                            lang === 'en'
+                              ? 'Embed BuildHire QR attribution watermark on 1080×1080 & 1080×1920 share cards'
+                              : 'تضمين رمز QR في بطاقات المشاركة الاجتماعية 1080×1080 و1080×1920'
+                          }
+                        />
+                        <Checkbox
+                          id="soc-utm-auto"
+                          checked={socialForm.autoTrackUtm}
+                          onChange={(v) => setSocialForm((p) => ({ ...p, autoTrackUtm: v }))}
+                          label={
+                            lang === 'en'
+                              ? 'Automatically append UTM parameters & log /shareEvents telemetry'
+                              : 'إرفاق معاملات UTM وتسجيل أحداث المشاركة تلقائياً'
+                          }
+                        />
+                      </div>
+                    </div>
+                  </details>
 
                   <Button type="submit" disabled={!isAdmin || savingKey === 'social'}>
                     <Save className="h-4 w-4" aria-hidden="true" />

@@ -2,12 +2,22 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as XLSX from 'xlsx';
 import {
   buildClaudeSonnet55RequestBody,
+  buildResumeBankWorkbook,
   buildResumeBankXlsxRows,
   buildStructuredResumeBankSourceText,
+  countActiveResumeBankSheetFilters,
+  createInitialResumeBankSheetFilter,
+  extractSheetCityOptions,
+  filterResumeBankRows,
+  formatResumeBankSheetFilterSummary,
+  hasActiveResumeBankSheetFilters,
   hasExtractedResumeBankContent,
   normalizeResumeBankExtraction,
+  parseResumeBankExperienceYears,
+  parseResumeBankRowAgeNumber,
   RESUME_BANK_CLAUDE_EFFORT,
   RESUME_BANK_CLAUDE_MODEL,
   RESUME_BANK_COLUMN_MAX_LEN,
@@ -314,5 +324,199 @@ describe('Resume Bank Sheet Schema, Claude Sonnet 5.5 Payload & RBAC', () => {
       hasExtractedResumeBankContent({ skills: { software: ['SAP SuccessFactors'] } }),
       true
     );
+  });
+
+  it('filters extracted sheet rows across source, location, education, language, skills, age, and experience', () => {
+    const refDate = new Date('2026-06-01T00:00:00Z');
+    const row1 = normalizeResumeBankExtraction({
+      id: 'row_1',
+      raw: {
+        applicantName: 'Tarek Hassan',
+        dateOfBirth: '1994-03-15',
+        addressArea: '5th Settlement',
+        addressCity: 'Cairo',
+        educationDegree: 'B.Sc.',
+        universityName: 'Cairo University',
+        major: 'Civil Engineering',
+        skills: {
+          language: ['Arabic (Native)', 'English (Fluent)'],
+          software: ['AutoCAD', 'Primavera P6'],
+          technical: ['Reinforced Concrete', 'Shop Drawing'],
+        },
+        totalYearsExperience: '10 years',
+        latestJobTitle: 'Senior Site Engineer',
+        companyName: 'MECG',
+      },
+      sourceSection: 'EMPLOYER_UPLOADS',
+      sourceResumeId: 'emp_1',
+      sourceFileName: 'tarek.pdf',
+      aiProvider: 'claude',
+      aiModel: RESUME_BANK_CLAUDE_MODEL,
+      aiEffort: RESUME_BANK_CLAUDE_EFFORT,
+      extractedByUid: 'u1',
+      referenceDate: refDate,
+    });
+
+    const row2 = normalizeResumeBankExtraction({
+      id: 'row_2',
+      raw: {
+        applicantName: 'Nadia Adel',
+        graduationYear: '2019', // est. age 29 in 2026
+        addressArea: 'Dokki',
+        addressCity: 'Giza',
+        educationDegree: 'B.Sc.',
+        universityName: 'Ain Shams University',
+        major: 'Architecture Engineering',
+        skills: {
+          language: ['Arabic (Native)', 'English (Very Good)'],
+          software: ['Revit', 'AutoCAD'],
+          technical: ['BIM Coordination'],
+        },
+        totalYearsExperience: '5',
+        latestJobTitle: 'BIM Architect',
+        companyName: 'Skyline Studio',
+      },
+      sourceSection: 'SEEKER_RESUMES',
+      sourceResumeId: 'skr_2',
+      sourceFileName: 'nadia.pdf',
+      aiProvider: 'claude',
+      aiModel: RESUME_BANK_CLAUDE_MODEL,
+      aiEffort: RESUME_BANK_CLAUDE_EFFORT,
+      extractedByUid: 'u2',
+      referenceDate: refDate,
+    });
+
+    const row3 = normalizeResumeBankExtraction({
+      id: 'row_3',
+      raw: {
+        applicantName: 'Karim Fathy',
+        explicitAge: 23,
+        addressArea: 'Smouha',
+        addressCity: 'cairo',
+        educationDegree: 'B.Com.',
+        universityName: 'Alexandria University',
+        major: 'Accounting',
+        skills: {
+          language: ['Arabic (Native)', 'English (Good)'],
+          software: ['Office', 'ERP'],
+          technical: ['Cost Control'],
+        },
+        totalYearsExperience: '6 months',
+        latestJobTitle: 'Junior Accountant',
+        companyName: 'Delta Group',
+      },
+      sourceSection: 'EMPLOYER_UPLOADS',
+      sourceResumeId: 'emp_3',
+      sourceFileName: 'karim.pdf',
+      aiProvider: 'claude',
+      aiModel: RESUME_BANK_CLAUDE_MODEL,
+      aiEffort: RESUME_BANK_CLAUDE_EFFORT,
+      extractedByUid: 'u1',
+      referenceDate: refDate,
+    });
+
+    const allRows = [row1, row2, row3];
+
+    assert.deepEqual(extractSheetCityOptions(allRows), ['Cairo', 'Giza']);
+    assert.equal(parseResumeBankRowAgeNumber(row2, refDate), 29);
+    assert.equal(parseResumeBankExperienceYears(row1.totalYearsExperience), 10);
+    assert.equal(parseResumeBankExperienceYears(row3.totalYearsExperience), 0.5);
+
+    const baseFilter = createInitialResumeBankSheetFilter();
+    assert.equal(hasActiveResumeBankSheetFilters(baseFilter), false);
+    assert.equal(filterResumeBankRows(allRows, baseFilter, refDate).length, 3);
+
+    // Filter by city + min experience
+    const seniorCairoFilter = {
+      ...baseFilter,
+      city: 'Cairo',
+      expMin: '4',
+    };
+    assert.equal(countActiveResumeBankSheetFilters(seniorCairoFilter), 2);
+    assert.deepEqual(
+      filterResumeBankRows(allRows, seniorCairoFilter, refDate).map((r) => r.id),
+      ['row_1']
+    );
+
+    // Filter by multi-token skills + age range
+    const bimFilter = {
+      ...baseFilter,
+      skillsQuery: 'AutoCAD, Revit',
+      ageMin: '25',
+      ageMax: '31',
+    };
+    assert.deepEqual(
+      filterResumeBankRows(allRows, bimFilter, refDate).map((r) => r.id),
+      ['row_2']
+    );
+
+    // Filter by language + source section
+    const employerFluentFilter = {
+      ...baseFilter,
+      sourceSection: 'EMPLOYER_UPLOADS' as const,
+      language: 'Fluent',
+    };
+    assert.deepEqual(
+      filterResumeBankRows(allRows, employerFluentFilter, refDate).map((r) => r.id),
+      ['row_1']
+    );
+
+    // Zero matches returns empty array
+    const emptyFilter = {
+      ...baseFilter,
+      jobTitle: 'Petroleum Engineer',
+    };
+    assert.deepEqual(filterResumeBankRows(allRows, emptyFilter, refDate), []);
+  });
+
+  it('builds filtered Excel workbook containing strictly filtered rows and filter metadata', () => {
+    const row1 = normalizeResumeBankExtraction({
+      id: 'exp_1',
+      raw: {
+        applicantName: 'Sara Mansour',
+        addressCity: 'Cairo',
+        latestJobTitle: 'Planning Engineer',
+        skills: { software: ['Primavera P6', 'Office'] },
+        totalYearsExperience: '6',
+      },
+      sourceSection: 'EMPLOYER_UPLOADS',
+      sourceResumeId: 'emp_s1',
+      sourceFileName: 'sara.pdf',
+      aiProvider: 'claude',
+      aiModel: RESUME_BANK_CLAUDE_MODEL,
+      aiEffort: RESUME_BANK_CLAUDE_EFFORT,
+      extractedByUid: 'u1',
+    });
+
+    const filter = {
+      ...createInitialResumeBankSheetFilter(),
+      city: 'Cairo',
+      skillsQuery: 'Primavera',
+    };
+    const summary = formatResumeBankSheetFilterSummary(filter);
+    assert.match(summary, /City: Cairo/);
+    assert.match(summary, /Skills: Primavera/);
+
+    const { workbook, filename, rowCount } = buildResumeBankWorkbook([row1], {
+      totalSourceRows: 4,
+      filterSummary: summary,
+    });
+
+    assert.equal(rowCount, 1);
+    assert.match(filename, /^resume-bank-filtered-\d{4}-\d{2}-\d{2}\.xlsx$/);
+
+    const sheetJson = XLSX.utils.sheet_to_json<Record<string, string>>(
+      workbook.Sheets['Resume Bank Sheet']
+    );
+    assert.equal(sheetJson.length, 1);
+    assert.equal(sheetJson[0]['Applicant Name'], 'Sara Mansour');
+
+    const infoJson = XLSX.utils.sheet_to_json<{ Property: string; Value: string }>(
+      workbook.Sheets['Extraction Info']
+    );
+    const totalMeta = infoJson.find((m) => m.Property === 'Total Candidate Rows');
+    const filterMeta = infoJson.find((m) => m.Property === 'Active Filters');
+    assert.equal(totalMeta?.Value, '1 of 4 (Filtered)');
+    assert.equal(filterMeta?.Value, summary);
   });
 });

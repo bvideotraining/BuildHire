@@ -10,6 +10,9 @@ import {
   MapPin,
   RefreshCw,
   Search,
+  Send,
+  Share2,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { getEgyptCityLabel, matchesEgyptCity } from '../../data/egyptLocations';
@@ -51,7 +54,9 @@ interface JobFeedProps {
   salaryCeiling?: number;
   onResetSalaryFilter?: () => void;
   onSelectJob: (job: JobDoc) => void;
+  onQuickApplyJob?: (job: JobDoc) => void;
   onToggleSaveJob?: (job: JobDoc) => void;
+  onShareJob?: (job: JobDoc) => void;
   onOpenCareerHub?: () => void;
   onRefresh: () => void;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -72,7 +77,9 @@ export function JobFeed({
   salaryCeiling = DEFAULT_SALARY_CEILING,
   onResetSalaryFilter,
   onSelectJob,
+  onQuickApplyJob,
   onToggleSaveJob,
+  onShareJob,
   onOpenCareerHub,
   onRefresh,
   onPushToast,
@@ -121,6 +128,17 @@ export function JobFeed({
   const [saveName, setSaveName] = useState('');
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [savingSearch, setSavingSearch] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  const activeFilterCount =
+    (categorySlug !== 'ALL' ? 1 : 0) +
+    (cityFilter !== 'ALL' ? 1 : 0) +
+    (employmentType !== 'ALL' ? 1 : 0) +
+    (experienceLevel !== 'ALL' ? 1 : 0) +
+    (certFilter !== 'ALL' ? 1 : 0) +
+    (accommodationOnly ? 1 : 0) +
+    (urgentOnly ? 1 : 0) +
+    (salaryMinFilter > 0 || (salaryMaxFilter !== null && salaryMaxFilter < salaryCeiling) ? 1 : 0);
 
   const categoryNameBySlug = useMemo(() => {
     const map = new Map<string, { en: string; ar: string }>();
@@ -373,9 +391,10 @@ export function JobFeed({
           </div>
         </CardHeader>
 
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-1.5 lg:col-span-2">
+        <CardContent className="space-y-3.5">
+          {/* Always-visible Search + Mobile Filters Toggle + 1-Tap Quick Chips */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <Label htmlFor="jf-keyword">
                 {lang === 'en' ? 'Keyword, Trade or Location' : 'كلمة البحث أو المدينة'}
               </Label>
@@ -386,7 +405,7 @@ export function JobFeed({
                 />
                 <Input
                   id="jf-keyword"
-                  className="ps-9"
+                  className="min-h-11 ps-9 md:min-h-0"
                   value={keyword}
                   onChange={(e) => setKeyword(e.target.value)}
                   placeholder={
@@ -397,39 +416,114 @@ export function JobFeed({
                 />
               </div>
             </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="jf-category">
-                {lang === 'en' ? 'Trade / Track' : 'التخصص'}
-              </Label>
-              <Select
-                id="jf-category"
-                value={categorySlug}
-                onChange={(e) => setCategorySlug(e.target.value)}
-              >
-                <option value="ALL">
-                  {lang === 'en' ? 'All Trades & Site-Office Roles' : 'جميع التخصصات'}
-                </option>
-                {visibleCategories.map((cat) => (
-                  <option key={cat.value} value={cat.value}>
-                    {lang === 'en' ? cat.labelEn : cat.labelAr}
-                  </option>
-                ))}
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="jf-city">{lang === 'en' ? 'City (Egypt)' : 'المدينة (مصر)'}</Label>
-              <Select id="jf-city" value={cityFilter} onChange={(e) => setCityFilter(e.target.value)}>
-                <option value="ALL">{lang === 'en' ? 'All Cities (Egypt)' : 'جميع مدن مصر'}</option>
-                {visibleCities.map((city) => (
-                  <option key={city.value} value={city.value}>
-                    {lang === 'ar' ? city.labelAr : city.labelEn}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            <Button
+              type="button"
+              variant={mobileFiltersOpen || activeFilterCount > 0 ? 'secondary' : 'outline'}
+              className="min-h-11 shrink-0 whitespace-nowrap md:hidden"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              aria-expanded={mobileFiltersOpen}
+            >
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {lang === 'en' ? 'Filters' : 'الفلاتر'}
+                {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+              </span>
+            </Button>
           </div>
+
+          {/* 1-Tap Quick Filter Strip (Thumb-friendly across mobile & desktop) */}
+          <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setUrgentOnly((v) => !v)}
+              className={`inline-flex min-h-9 items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                urgentOnly
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-border bg-card text-foreground hover:border-primary/40'
+              }`}
+            >
+              {lang === 'en' ? 'Urgent Only' : 'عاجل فقط'}
+            </button>
+            {visibleCities.slice(0, 4).map((city) => {
+              const active = cityFilter === city.value;
+              return (
+                <button
+                  key={city.id}
+                  type="button"
+                  onClick={() => setCityFilter(active ? 'ALL' : city.value)}
+                  className={`inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'ar' ? city.labelAr : city.labelEn}
+                </button>
+              );
+            })}
+            {visibleCategories.slice(0, 3).map((cat) => {
+              const active = categorySlug === cat.value;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategorySlug(active ? 'ALL' : cat.value)}
+                  className={`inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'ar' ? cat.labelAr : cat.labelEn}
+                </button>
+              );
+            })}
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-md px-2 text-xs font-medium text-primary hover:underline"
+              >
+                {lang === 'en' ? 'Clear all' : 'مسح الكل'}
+              </button>
+            )}
+          </div>
+
+          {/* Detailed Filters (Always expanded on desktop md+, collapsible on mobile) */}
+          <div className={`${mobileFiltersOpen ? 'block' : 'hidden'} space-y-4 md:block`}>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="jf-category">
+                  {lang === 'en' ? 'Trade / Track' : 'التخصص'}
+                </Label>
+                <Select
+                  id="jf-category"
+                  value={categorySlug}
+                  onChange={(e) => setCategorySlug(e.target.value)}
+                >
+                  <option value="ALL">
+                    {lang === 'en' ? 'All Trades & Site-Office Roles' : 'جميع التخصصات'}
+                  </option>
+                  {visibleCategories.map((cat) => (
+                    <option key={cat.value} value={cat.value}>
+                      {lang === 'en' ? cat.labelEn : cat.labelAr}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="jf-city">{lang === 'en' ? 'City (Egypt)' : 'المدينة (مصر)'}</Label>
+                <Select id="jf-city" value={cityFilter} onChange={(e) => setCityFilter(e.target.value)}>
+                  <option value="ALL">{lang === 'en' ? 'All Cities (Egypt)' : 'جميع مدن مصر'}</option>
+                  {visibleCities.map((city) => (
+                    <option key={city.value} value={city.value}>
+                      {lang === 'ar' ? city.labelAr : city.labelEn}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="space-y-1.5">
@@ -609,6 +703,7 @@ export function JobFeed({
               </div>
             )}
           </div>
+          </div>
         </CardContent>
       </Card>
 
@@ -755,6 +850,28 @@ export function JobFeed({
                         {lang === 'en' ? 'per month' : 'شهرياً'}
                       </p>
                     </div>
+                    {onShareJob && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onShareJob(job);
+                        }}
+                        title={
+                          lang === 'en'
+                            ? 'Share job on social media'
+                            : 'مشاركة الوظيفة عبر وسائل التواصل'
+                        }
+                        aria-label={
+                          lang === 'en'
+                            ? `Share ${job.title} on social media`
+                            : `مشاركة ${job.title}`
+                        }
+                        className="rounded-md border border-border bg-card p-1.5 text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                      >
+                        <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                     {onToggleSaveJob && (
                       <button
                         type="button"
@@ -817,11 +934,35 @@ export function JobFeed({
                     )}
                   </div>
 
-                  {job.requiredCerts && job.requiredCerts.length > 0 && (
-                    <span className="font-mono text-[11px] text-foreground">
-                      {job.requiredCerts.map((c) => c.toUpperCase()).join(' · ')}
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {job.requiredCerts && job.requiredCerts.length > 0 && (
+                      <span className="font-mono text-[11px] text-foreground">
+                        {job.requiredCerts.map((c) => c.toUpperCase()).join(' · ')}
+                      </span>
+                    )}
+                    {onQuickApplyJob && (
+                      <Button
+                        size="sm"
+                        variant={hasApplied ? 'secondary' : 'default'}
+                        className="min-h-9 whitespace-nowrap shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onQuickApplyJob(job);
+                        }}
+                      >
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {hasApplied
+                            ? lang === 'en'
+                              ? 'Applied'
+                              : 'تم التقديم'
+                            : lang === 'en'
+                              ? 'Quick Apply'
+                              : 'تقديم سريع'}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             );

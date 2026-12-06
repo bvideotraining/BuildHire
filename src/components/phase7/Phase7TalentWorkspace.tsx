@@ -29,14 +29,52 @@ export function Phase7TalentWorkspace({
     }
   };
 
+  const jumpSections = [
+    {
+      href: '#talent-directory',
+      en: '01. Talent Directory',
+      ar: '01. دليل الكفاءات',
+    },
+    {
+      href: '#messaging-center',
+      en: '02. Messaging',
+      ar: '02. المراسلات',
+    },
+    {
+      href: '#pipeline-board',
+      en: '03. Hiring Pipeline',
+      ar: '03. مراحل التوظيف',
+    },
+    {
+      href: '#interview-monitor',
+      en: '04. Interview Monitor',
+      ar: '04. متابعة المقابلات',
+    },
+  ];
+
   return (
     <ProtectedRoute
       lang={lang}
       allowedRoles={['EMPLOYER', 'ADMIN']}
       onRequestAuth={onJumpToAuth}
     >
-      <div className="space-y-14">
-        <section className="space-y-5">
+      <div className="space-y-10">
+        <nav
+          aria-label={lang === 'en' ? 'Talent workspace sections' : 'أقسام مساحة الكفاءات'}
+          className="sticky top-16 z-20 flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-border bg-card/95 p-1.5 backdrop-blur supports-[backdrop-filter]:bg-card/85"
+        >
+          {jumpSections.map((sec) => (
+            <a
+              key={sec.href}
+              href={sec.href}
+              className="whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              {lang === 'en' ? sec.en : sec.ar}
+            </a>
+          ))}
+        </nav>
+
+        <section id="talent-directory" className="scroll-mt-32 space-y-5">
           <div className="space-y-1">
             <p className="text-xs font-semibold text-primary">
               {lang === 'en'
@@ -58,7 +96,7 @@ export function Phase7TalentWorkspace({
           />
         </section>
 
-        <section className="space-y-5">
+        <section className="scroll-mt-32 space-y-5">
           <div className="space-y-1">
             <p className="text-xs font-semibold text-primary">
               {lang === 'en'
@@ -81,7 +119,7 @@ export function Phase7TalentWorkspace({
           />
         </section>
 
-        <section className="space-y-5">
+        <section className="scroll-mt-32 space-y-5">
           <div className="space-y-1">
             <p className="text-xs font-semibold text-primary">
               {lang === 'en'
@@ -103,7 +141,7 @@ export function Phase7TalentWorkspace({
           />
         </section>
 
-        <section className="space-y-5">
+        <section className="scroll-mt-32 space-y-5">
           <div className="space-y-1">
             <p className="text-xs font-semibold text-primary">
               {lang === 'en'

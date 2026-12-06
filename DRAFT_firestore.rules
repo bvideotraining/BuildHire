@@ -145,6 +145,8 @@ service cloud.firestore {
           'summary', 'coreCompetenciesText', 'experienceText', 'experienceEntries',
           'educationText', 'languagesText', 'computerSkillsText', 'softSkillsText',
           'technicalSkillsText', 'detailedResumeId', 'resumeTemplateId',
+          'profileSlug', 'profileThemeId',
+          'defaultExpectedSalary', 'defaultCoverPitch',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -179,6 +181,10 @@ service cloud.firestore {
         && (!('technicalSkillsText' in data) || (data.technicalSkillsText is string && data.technicalSkillsText.size() <= 600))
         && (!('detailedResumeId' in data) || (data.detailedResumeId is string && data.detailedResumeId.size() <= 128))
         && (!('resumeTemplateId' in data) || (data.resumeTemplateId is string && data.resumeTemplateId.size() <= 40))
+        && (!('profileSlug' in data) || (data.profileSlug is string && data.profileSlug.size() <= 80 && (data.profileSlug == '' || (data.profileSlug.size() >= 3 && data.profileSlug.matches('^[a-z0-9]+(-[a-z0-9]+)*$')))))
+        && (!('profileThemeId' in data) || data.profileThemeId in ['', 'cobalt-horizon', 'emerald-architect', 'terracotta-studio', 'indigo-executive', 'amber-industrial'])
+        && (!('defaultExpectedSalary' in data) || (data.defaultExpectedSalary is number && data.defaultExpectedSalary >= 0 && data.defaultExpectedSalary <= 1000000))
+        && (!('defaultCoverPitch' in data) || (data.defaultCoverPitch is string && data.defaultCoverPitch.size() <= 1000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1161,7 +1167,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'employerUid', 'sourceType', 'applicationId', 'applicantUid',
-          'candidateName', 'jobId', 'jobTitle', 'area', 'mobileNo',
+          'candidateName', 'jobId', 'jobTitle', 'categorySlug', 'area', 'mobileNo',
           'currentStatus', 'stage', 'currentSalary', 'expectedSalary',
           'interviewDate', 'interviewTime', 'decision', 'notes',
           'createdAt', 'updatedAt'
@@ -1174,6 +1180,7 @@ service cloud.firestore {
         && data.candidateName is string && data.candidateName.size() >= 1 && data.candidateName.size() <= 120
         && data.jobId is string && data.jobId.size() <= 128
         && data.jobTitle is string && data.jobTitle.size() >= 2 && data.jobTitle.size() <= 180
+        && (!('categorySlug' in data) || (data.categorySlug is string && data.categorySlug.size() <= 80))
         && data.area is string && data.area.size() <= 120
         && data.mobileNo is string && data.mobileNo.size() <= 40
         && data.currentStatus in ['Call', 'Online', 'Office']
@@ -1191,6 +1198,40 @@ service cloud.firestore {
         ]
         && data.notes is string && data.notes.size() <= 1500
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInterviewSalaryBucket(bucket) {
+      return bucket is map
+        && bucket.keys().hasAll([
+          'categorySlug', 'experienceLevel', 'stageGroup', 'sampleCount',
+          'currentSalarySum', 'currentSalaryCount', 'expectedSalarySum',
+          'expectedSalaryCount', 'minSalary', 'maxSalary'
+        ])
+        && bucket.keys().hasOnly([
+          'categorySlug', 'experienceLevel', 'stageGroup', 'sampleCount',
+          'currentSalarySum', 'currentSalaryCount', 'expectedSalarySum',
+          'expectedSalaryCount', 'minSalary', 'maxSalary'
+        ])
+        && bucket.categorySlug is string && bucket.categorySlug.size() >= 1 && bucket.categorySlug.size() <= 80
+        && bucket.experienceLevel in ['ENTRY', 'MID', 'SENIOR', 'LEAD']
+        && bucket.stageGroup in ['ACTIVE', 'OFFER_HIRED', 'CLOSED']
+        && bucket.sampleCount is int && bucket.sampleCount >= 1 && bucket.sampleCount <= 10000
+        && bucket.currentSalarySum is number && bucket.currentSalarySum >= 0
+        && bucket.currentSalaryCount is int && bucket.currentSalaryCount >= 0 && bucket.currentSalaryCount <= 10000
+        && bucket.expectedSalarySum is number && bucket.expectedSalarySum >= 0
+        && bucket.expectedSalaryCount is int && bucket.expectedSalaryCount >= 0 && bucket.expectedSalaryCount <= 10000
+        && bucket.minSalary is number && bucket.minSalary >= 0
+        && bucket.maxSalary is number && bucket.maxSalary >= bucket.minSalary;
+    }
+
+    function isValidInterviewSalarySummary(data) {
+      return data.keys().hasAll(['employerUid', 'recordCount', 'buckets', 'updatedAt'])
+        && data.keys().hasOnly(['employerUid', 'recordCount', 'buckets', 'updatedAt'])
+        && isValidId(data.employerUid)
+        && data.recordCount is int && data.recordCount >= 0 && data.recordCount <= 50000
+        && data.buckets is list && data.buckets.size() <= 120
+        && (data.buckets.size() == 0 || isValidInterviewSalaryBucket(data.buckets[0]))
         && data.updatedAt is timestamp;
     }
 
@@ -1412,7 +1453,9 @@ service cloud.firestore {
               'privacy', 'completenessScore', 'certificationsText', 'skillsText',
               'summary', 'coreCompetenciesText', 'experienceText', 'experienceEntries',
               'educationText', 'languagesText', 'computerSkillsText', 'softSkillsText',
-              'technicalSkillsText', 'detailedResumeId', 'resumeTemplateId', 'updatedAt'
+              'technicalSkillsText', 'detailedResumeId', 'resumeTemplateId',
+              'profileSlug', 'profileThemeId', 'defaultExpectedSalary', 'defaultCoverPitch',
+              'updatedAt'
             ])
           )
         );
@@ -2378,6 +2421,27 @@ service cloud.firestore {
         ]);
       allow delete: if isVerifiedEmployer() && isValidId(rowId) && (
         existing().extractedByUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /interviewSalarySummaries/{summaryId} {
+      allow get: if isValidId(summaryId);
+      allow list: if true;
+      allow create: if isVerifiedEmployer()
+        && isValidId(summaryId)
+        && isValidInterviewSalarySummary(incoming())
+        && incoming().employerUid == summaryId
+        && (summaryId == request.auth.uid || isAdmin())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmployer()
+        && isValidId(summaryId)
+        && isValidInterviewSalarySummary(incoming())
+        && incoming().employerUid == existing().employerUid
+        && (summaryId == request.auth.uid || isAdmin())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['recordCount', 'buckets', 'updatedAt']);
+      allow delete: if isVerifiedEmployer() && isValidId(summaryId) && (
+        summaryId == request.auth.uid || isAdmin()
       );
     }
   }

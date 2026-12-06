@@ -705,6 +705,263 @@ export function buildStructuredResumeBankSourceText(resume: {
   return lines.join('\n').trim().slice(0, 24000);
 }
 
+export interface ResumeBankSheetFilterState {
+  search: string;
+  sourceSection: 'ALL' | ResumeBankSourceSection;
+  city: string;
+  area: string;
+  jobTitle: string;
+  major: string;
+  language: string;
+  skillsQuery: string;
+  ageMin: string;
+  ageMax: string;
+  expMin: string;
+  expMax: string;
+}
+
+export function createInitialResumeBankSheetFilter(): ResumeBankSheetFilterState {
+  return {
+    search: '',
+    sourceSection: 'ALL',
+    city: 'ALL',
+    area: '',
+    jobTitle: '',
+    major: '',
+    language: '',
+    skillsQuery: '',
+    ageMin: '',
+    ageMax: '',
+    expMin: '',
+    expMax: '',
+  };
+}
+
+export function countActiveResumeBankSheetFilters(
+  filter: ResumeBankSheetFilterState
+): number {
+  let count = 0;
+  if (filter.search.trim()) count += 1;
+  if (filter.sourceSection !== 'ALL') count += 1;
+  if (filter.city !== 'ALL' && filter.city.trim()) count += 1;
+  if (filter.area.trim()) count += 1;
+  if (filter.jobTitle.trim()) count += 1;
+  if (filter.major.trim()) count += 1;
+  if (filter.language.trim()) count += 1;
+  if (filter.skillsQuery.trim()) count += 1;
+  if (filter.ageMin.trim() || filter.ageMax.trim()) count += 1;
+  if (filter.expMin.trim() || filter.expMax.trim()) count += 1;
+  return count;
+}
+
+export function hasActiveResumeBankSheetFilters(
+  filter: ResumeBankSheetFilterState
+): boolean {
+  return countActiveResumeBankSheetFilters(filter) > 0;
+}
+
+export function extractSheetCityOptions(rows: ResumeBankExtractionRow[]): string[] {
+  const seen = new Map<string, string>();
+  for (const row of rows) {
+    const clean = (row.addressCity || '').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, clean);
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+}
+
+export function parseResumeBankRowAgeNumber(
+  row: Pick<ResumeBankExtractionRow, 'age' | 'dateOfBirth' | 'graduationYear'>,
+  referenceDate?: Date
+): number | null {
+  const rawAge = (row.age || '').trim();
+  if (rawAge) {
+    const match = rawAge.match(/\b(\d{2})\b/);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (parsed >= 15 && parsed <= 90) {
+        return parsed;
+      }
+    }
+  }
+  if (row.dateOfBirth || row.graduationYear) {
+    const calc = calculateAgeFromResumeHints({
+      dateOfBirth: row.dateOfBirth,
+      graduationYear: extractFourDigitYear(row.graduationYear),
+      referenceDate,
+    });
+    if (calc.age !== null) {
+      return calc.age;
+    }
+  }
+  return null;
+}
+
+export function parseResumeBankExperienceYears(rawValue: string): number | null {
+  const cleaned = (rawValue || '').trim();
+  if (!cleaned) return null;
+
+  const monthsOnlyMatch = cleaned.match(/^(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b/i);
+  if (monthsOnlyMatch) {
+    const months = Number(monthsOnlyMatch[1]);
+    if (Number.isFinite(months) && months >= 0 && months <= 780) {
+      return Math.round((months / 12) * 10) / 10;
+    }
+  }
+
+  const numMatch = cleaned.match(/(\d+(?:\.\d+)?)/);
+  if (numMatch) {
+    const years = Number(numMatch[1]);
+    if (Number.isFinite(years) && years >= 0 && years <= 65) {
+      return years;
+    }
+  }
+  return null;
+}
+
+export function filterResumeBankRows(
+  rows: ResumeBankExtractionRow[],
+  filter: ResumeBankSheetFilterState,
+  referenceDate?: Date
+): ResumeBankExtractionRow[] {
+  const q = filter.search.trim().toLowerCase();
+  const cityFilter = filter.city !== 'ALL' ? filter.city.trim().toLowerCase() : '';
+  const areaFilter = filter.area.trim().toLowerCase();
+  const jobTitleFilter = filter.jobTitle.trim().toLowerCase();
+  const majorFilter = filter.major.trim().toLowerCase();
+  const languageFilter = filter.language.trim().toLowerCase();
+  const skillTokens = filter.skillsQuery
+    .split(/[,;]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+
+  const parsedAgeMin =
+    filter.ageMin.trim() !== '' && Number.isFinite(Number(filter.ageMin))
+      ? Number(filter.ageMin)
+      : null;
+  const parsedAgeMax =
+    filter.ageMax.trim() !== '' && Number.isFinite(Number(filter.ageMax))
+      ? Number(filter.ageMax)
+      : null;
+
+  const parsedExpMin =
+    filter.expMin.trim() !== '' && Number.isFinite(Number(filter.expMin))
+      ? Number(filter.expMin)
+      : null;
+  const parsedExpMax =
+    filter.expMax.trim() !== '' && Number.isFinite(Number(filter.expMax))
+      ? Number(filter.expMax)
+      : null;
+
+  return rows.filter((row) => {
+    if (filter.sourceSection !== 'ALL' && row.sourceSection !== filter.sourceSection) {
+      return false;
+    }
+
+    if (cityFilter && (row.addressCity || '').replace(/\s+/g, ' ').trim().toLowerCase() !== cityFilter) {
+      return false;
+    }
+
+    if (areaFilter && !(row.addressArea || '').toLowerCase().includes(areaFilter)) {
+      return false;
+    }
+
+    if (jobTitleFilter && !(row.latestJobTitle || '').toLowerCase().includes(jobTitleFilter)) {
+      return false;
+    }
+
+    if (majorFilter) {
+      const eduHaystack = [row.major, row.educationDegree, row.universityName]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!eduHaystack.includes(majorFilter)) {
+        return false;
+      }
+    }
+
+    if (languageFilter && !(row.skillsLanguage || '').toLowerCase().includes(languageFilter)) {
+      return false;
+    }
+
+    if (skillTokens.length > 0) {
+      const skillsHaystack = [
+        row.skillsSoftware,
+        row.skillsTechnical,
+        row.skillsSoft,
+        row.skillsLanguage,
+        row.courses,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      for (const token of skillTokens) {
+        if (!skillsHaystack.includes(token)) {
+          return false;
+        }
+      }
+    }
+
+    if (parsedAgeMin !== null || parsedAgeMax !== null) {
+      const candidateAge = parseResumeBankRowAgeNumber(row, referenceDate);
+      if (candidateAge === null) return false;
+      if (parsedAgeMin !== null && candidateAge < parsedAgeMin) return false;
+      if (parsedAgeMax !== null && candidateAge > parsedAgeMax) return false;
+    }
+
+    if (parsedExpMin !== null || parsedExpMax !== null) {
+      const expYears = parseResumeBankExperienceYears(row.totalYearsExperience);
+      if (expYears === null) return false;
+      if (parsedExpMin !== null && expYears < parsedExpMin) return false;
+      if (parsedExpMax !== null && expYears > parsedExpMax) return false;
+    }
+
+    if (q) {
+      const matchesColumn = RESUME_BANK_COLUMNS.some((col) =>
+        (row[col.key] || '').toLowerCase().includes(q)
+      );
+      const matchesMeta =
+        row.sourceFileName.toLowerCase().includes(q) ||
+        row.aiModel.toLowerCase().includes(q);
+      if (!matchesColumn && !matchesMeta) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+export function formatResumeBankSheetFilterSummary(
+  filter: ResumeBankSheetFilterState
+): string {
+  const parts: string[] = [];
+  if (filter.search.trim()) parts.push(`Search: "${filter.search.trim()}"`);
+  if (filter.sourceSection !== 'ALL') {
+    parts.push(
+      `Source: ${
+        filter.sourceSection === 'SEEKER_RESUMES' ? 'Job Seeker CVs' : 'Employer Uploads'
+      }`
+    );
+  }
+  if (filter.city !== 'ALL' && filter.city.trim()) parts.push(`City: ${filter.city.trim()}`);
+  if (filter.area.trim()) parts.push(`Area: ${filter.area.trim()}`);
+  if (filter.jobTitle.trim()) parts.push(`Job Title: ${filter.jobTitle.trim()}`);
+  if (filter.major.trim()) parts.push(`Major/Education: ${filter.major.trim()}`);
+  if (filter.language.trim()) parts.push(`Language: ${filter.language.trim()}`);
+  if (filter.skillsQuery.trim()) parts.push(`Skills: ${filter.skillsQuery.trim()}`);
+  if (filter.ageMin.trim() || filter.ageMax.trim()) {
+    parts.push(`Age: ${filter.ageMin.trim() || 'any'}–${filter.ageMax.trim() || 'any'}`);
+  }
+  if (filter.expMin.trim() || filter.expMax.trim()) {
+    parts.push(`Experience (yrs): ${filter.expMin.trim() || 'any'}–${filter.expMax.trim() || 'any'}`);
+  }
+  return parts.join(' | ');
+}
+
 function neutralizeSpreadsheetCell(value: string): string {
   const trimmedStart = value.trimStart();
   if (/^[=@\t\r]/.test(trimmedStart)) {
@@ -713,32 +970,95 @@ function neutralizeSpreadsheetCell(value: string): string {
   return value;
 }
 
+export interface ResumeBankFitScoreMeta {
+  matchScore: number;
+  recommendation: string;
+  rationale: string;
+}
+
 export function buildResumeBankXlsxRows(
-  rows: ResumeBankExtractionRow[]
+  rows: ResumeBankExtractionRow[],
+  fitScoresByRowId?: Record<string, ResumeBankFitScoreMeta>
 ): Array<Record<string, string>> {
+  const hasFit = Boolean(fitScoresByRowId && Object.keys(fitScoresByRowId).length > 0);
   return rows.map((row) => {
     const record: Record<string, string> = {};
     for (const col of RESUME_BANK_COLUMNS) {
       record[col.excelHeader] = neutralizeSpreadsheetCell(row[col.key] || '');
     }
+    if (hasFit) {
+      const fit = fitScoresByRowId?.[row.id];
+      record['AI Fit Score'] = fit ? `${fit.matchScore}% (${fit.recommendation})` : '';
+      record['AI Fit Reason'] = neutralizeSpreadsheetCell(fit?.rationale || '');
+    }
     return record;
   });
 }
 
-export function exportResumeBankToXlsx(
+export interface ExportResumeBankXlsxOptions {
+  filename?: string;
+  totalSourceRows?: number;
+  filterSummary?: string;
+  fitScoresByRowId?: Record<string, ResumeBankFitScoreMeta>;
+  targetJobTitle?: string;
+}
+
+export function buildResumeBankWorkbook(
   rows: ResumeBankExtractionRow[],
-  customFilename?: string
-): { filename: string; rowCount: number } {
-  const sheetRows = buildResumeBankXlsxRows(rows);
+  optionsOrFilename?: string | ExportResumeBankXlsxOptions
+): { workbook: XLSX.WorkBook; filename: string; rowCount: number } {
+  const options: ExportResumeBankXlsxOptions =
+    typeof optionsOrFilename === 'string'
+      ? { filename: optionsOrFilename }
+      : optionsOrFilename || {};
+
+  const hasFitColumns = Boolean(
+    options.fitScoresByRowId && Object.keys(options.fitScoresByRowId).length > 0
+  );
+  const sheetRows = buildResumeBankXlsxRows(rows, options.fitScoresByRowId);
   const workbook = XLSX.utils.book_new();
-  const headers = RESUME_BANK_COLUMNS.map((c) => c.excelHeader);
+  const headers = [
+    ...RESUME_BANK_COLUMNS.map((c) => c.excelHeader),
+    ...(hasFitColumns ? ['AI Fit Score', 'AI Fit Reason'] : []),
+  ];
   const worksheet = XLSX.utils.json_to_sheet(sheetRows, { header: headers });
-  worksheet['!cols'] = RESUME_BANK_COLUMNS.map((col) => ({ wch: col.wch }));
+  worksheet['!cols'] = [
+    ...RESUME_BANK_COLUMNS.map((col) => ({ wch: col.wch })),
+    ...(hasFitColumns ? [{ wch: 22 }, { wch: 42 }] : []),
+  ];
 
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Resume Bank Sheet');
 
-  const metaRows = [
-    { Property: 'Total Candidate Rows', Value: String(rows.length) },
+  const filterSummary = options.filterSummary?.trim() || '';
+  const totalSourceRows =
+    typeof options.totalSourceRows === 'number' && options.totalSourceRows >= rows.length
+      ? options.totalSourceRows
+      : rows.length;
+  const isFilteredExport = Boolean(filterSummary) || totalSourceRows > rows.length;
+
+  const metaRows: Array<{ Property: string; Value: string }> = [
+    {
+      Property: 'Total Candidate Rows',
+      Value: isFilteredExport
+        ? `${rows.length} of ${totalSourceRows} (Filtered)`
+        : String(rows.length),
+    },
+    ...(filterSummary
+      ? [
+          {
+            Property: 'Active Filters',
+            Value: neutralizeSpreadsheetCell(filterSummary),
+          },
+        ]
+      : []),
+    ...(hasFitColumns && options.targetJobTitle
+      ? [
+          {
+            Property: 'Target Job Fit Ranking',
+            Value: neutralizeSpreadsheetCell(options.targetJobTitle),
+          },
+        ]
+      : []),
     {
       Property: 'Extraction Models',
       Value:
@@ -760,7 +1080,18 @@ export function exportResumeBankToXlsx(
   XLSX.utils.book_append_sheet(workbook, metaSheet, 'Extraction Info');
 
   const datePart = new Date().toISOString().slice(0, 10);
-  const filename = customFilename || `resume-bank-extracted-${datePart}.xlsx`;
+  const defaultName = isFilteredExport
+    ? `resume-bank-filtered-${datePart}.xlsx`
+    : `resume-bank-extracted-${datePart}.xlsx`;
+  const filename = options.filename || defaultName;
+  return { workbook, filename, rowCount: sheetRows.length };
+}
+
+export function exportResumeBankToXlsx(
+  rows: ResumeBankExtractionRow[],
+  optionsOrFilename?: string | ExportResumeBankXlsxOptions
+): { filename: string; rowCount: number } {
+  const { workbook, filename, rowCount } = buildResumeBankWorkbook(rows, optionsOrFilename);
   XLSX.writeFile(workbook, filename);
-  return { filename, rowCount: sheetRows.length };
+  return { filename, rowCount };
 }

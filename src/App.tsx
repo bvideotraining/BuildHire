@@ -39,6 +39,11 @@ import {
   type CmsPageKind,
 } from './lib/cmsWebsite';
 import { resolveCmsMediaUrl } from './lib/cmsMediaPresets';
+import { extractUrlJobParam } from './lib/socialShare';
+import {
+  extractUrlProfileParam,
+  OPEN_PUBLIC_PROFILE_EVENT,
+} from './lib/publicProfile';
 import { Button } from './components/ui/button';
 import { EmptyState, Skeleton, ToastItem, ToastStack } from './components/ui/feedback-data';
 import { ErrorBoundary } from './components/ui/error-boundary';
@@ -120,9 +125,15 @@ const BlogPublicSection = lazy(() =>
 const CmsPagePublicView = lazy(() =>
   import('./components/cms/CmsPublicRenderer').then((m) => ({ default: m.CmsPagePublicView }))
 );
+const PublicSeekerProfilePage = lazy(() =>
+  import('./components/profile/PublicSeekerProfilePage').then((m) => ({
+    default: m.PublicSeekerProfilePage,
+  }))
+);
 
 type ActivePhase =
   | 'home'
+  | 'public-profile'
   | 'settings'
   | 'blog'
   | 'cms-page'
@@ -143,7 +154,31 @@ function BuildHireShell() {
   const { branding, menus, blogSettings, pages, applyThemeToDocument } = useSiteConfig();
   const [lang, setLang] = useState<Lang>('en');
   const [darkMode, setDarkMode] = useState(false);
-  const [activePhase, setActivePhase] = useState<ActivePhase>('home');
+  const [activeProfileParam, setActiveProfileParam] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return extractUrlProfileParam(
+      window.location.search,
+      window.location.hash,
+      window.location.pathname
+    );
+  });
+  const [activePhase, setActivePhase] = useState<ActivePhase>(() => {
+    if (typeof window !== 'undefined') {
+      if (
+        extractUrlProfileParam(
+          window.location.search,
+          window.location.hash,
+          window.location.pathname
+        )
+      ) {
+        return 'public-profile';
+      }
+      if (extractUrlJobParam(window.location.search)) {
+        return 'phase5';
+      }
+    }
+    return 'home';
+  });
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('users');
   const [adminSettingsTab, setAdminSettingsTab] = useState<SettingsTab | undefined>(undefined);
   const [selectedCmsSlug, setSelectedCmsSlug] = useState<string | null>(null);
@@ -262,6 +297,14 @@ function BuildHireShell() {
         setActivePhase('phase9');
         return;
       }
+      if (h.startsWith('#profile-')) {
+        const profSlug = decodeURIComponent(h.slice('#profile-'.length)).trim();
+        if (profSlug) {
+          setActiveProfileParam(profSlug);
+          setActivePhase('public-profile');
+          return;
+        }
+      }
       if (h.startsWith('#cms-')) {
         const slug = h.slice(5);
         const match = pages.find((p) => p.slug === slug && p.status === 'PUBLISHED');
@@ -278,9 +321,46 @@ function BuildHireShell() {
       }
     };
     applyHashRoute();
+    const handlePopState = () => {
+      const nextParam = extractUrlProfileParam(
+        window.location.search,
+        window.location.hash,
+        window.location.pathname
+      );
+      if (nextParam) {
+        setActiveProfileParam(nextParam);
+        setActivePhase('public-profile');
+      } else if (activePhase === 'public-profile') {
+        setActiveProfileParam(null);
+        setActivePhase('home');
+      }
+    };
+    const handleOpenProfileEvent = (event: Event) => {
+      const custom = event as CustomEvent<{ slugOrUid?: string }>;
+      const targetSlug = custom.detail?.slugOrUid?.trim();
+      if (!targetSlug) return;
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('job');
+        url.searchParams.set('profile', targetSlug);
+        url.hash = '';
+        window.history.pushState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+      } catch {
+        // Safe fallback if pushState blocked
+      }
+      setActiveProfileParam(targetSlug);
+      setActivePhase('public-profile');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
     window.addEventListener('hashchange', applyHashRoute);
-    return () => window.removeEventListener('hashchange', applyHashRoute);
-  }, [pages, canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub]);
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener(OPEN_PUBLIC_PROFILE_EVENT, handleOpenProfileEvent);
+    return () => {
+      window.removeEventListener('hashchange', applyHashRoute);
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener(OPEN_PUBLIC_PROFILE_EVENT, handleOpenProfileEvent);
+    };
+  }, [pages, canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub, activePhase]);
 
   const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -776,13 +856,65 @@ function BuildHireShell() {
     </div>
   );
 
+  const handleExitPublicProfile = useCallback(
+    (targetPhase: 'home' | 'phase4' | 'phase6' | 'phase7' = 'home') => {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('profile');
+        if (url.hash.startsWith('#profile-')) {
+          url.hash = '';
+        }
+        if (url.pathname.startsWith('/profile/')) {
+          url.pathname = '/';
+        }
+        const qs = url.searchParams.toString();
+        window.history.pushState({}, '', `${url.pathname}${qs ? `?${qs}` : ''}`);
+      } catch {
+        // Safe fallback
+      }
+      setActiveProfileParam(null);
+      setActivePhase(targetPhase);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
+
+  if (activePhase === 'public-profile' && activeProfileParam) {
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div className="mx-auto max-w-6xl space-y-6 px-6 py-12">
+              <Skeleton className="h-44 w-full" />
+              <Skeleton className="h-64 w-full" />
+            </div>
+          }
+        >
+          <PublicSeekerProfilePage
+            profileParam={activeProfileParam}
+            lang={lang}
+            darkMode={darkMode}
+            onToggleLang={() => setLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
+            onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+            onBackToApp={handleExitPublicProfile}
+            onPushToast={pushToast}
+          />
+        </Suspense>
+        <ToastStack
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-background text-foreground transition-colors">
       <header
         className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur-sm"
         style={!darkMode && branding.headerBgColor ? { backgroundColor: branding.headerBgColor } : undefined}
       >
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:flex-nowrap sm:gap-8 sm:px-6 sm:py-4">
           {branding.logoPosition === 'left' && (
             <>
               {brandElement}
@@ -832,7 +964,7 @@ function BuildHireShell() {
               <div
                 role="tablist"
                 aria-label={lang === 'en' ? 'Main menu' : 'القائمة الرئيسية'}
-                className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary p-1"
+                className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-border bg-secondary p-1 md:flex-wrap md:overflow-visible"
               >
                 {effectiveMenuItems.map((tab) => {
                   const isExternal = tab.targetType === 'EXTERNAL_URL';
@@ -851,7 +983,7 @@ function BuildHireShell() {
                         href={safeHref || '#'}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                        className="inline-flex min-h-10 items-center whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground md:min-h-0"
                       >
                         {lang === 'en' ? tab.labelEn : tab.labelAr}
                       </a>
@@ -881,7 +1013,7 @@ function BuildHireShell() {
                           navigateTarget(tab.targetValue);
                         }
                       }}
-                      className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      className={`inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
                         isSelected
                           ? 'bg-card text-foreground shadow-xs'
                           : 'text-muted-foreground hover:text-foreground'
@@ -945,7 +1077,8 @@ function BuildHireShell() {
                 activePhase === 'blog' ||
                 activePhase === 'cms-page' ||
                 activePhase === 'career-hub' ||
-                activePhase === 'resume-bank'
+                activePhase === 'resume-bank' ||
+                activePhase === 'public-profile'
                   ? 'home'
                   : activePhase
               }
@@ -1357,6 +1490,14 @@ function BuildHireShell() {
                           setCareerInitialTab('applications');
                           setActivePhase('career-hub');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }
+                      : undefined
+                  }
+                  onOpenInterviewMonitor={
+                    canSeeAdminOrEmployerMenu
+                      ? () => {
+                          setActivePhase('phase7');
+                          setTimeout(() => scrollToSection('interview-monitor'), 80);
                         }
                       : undefined
                   }

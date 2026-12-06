@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Copy, Download, QrCode, Share2 } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, QrCode, Share2 } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import { useAuth } from '../../context/AuthContext';
 import { recordShareEvent, type JobDoc, type SharePlatform } from '../../lib/jobsFirestore';
+import {
+  DIRECT_SOCIAL_CHANNELS,
+  buildJobShareText,
+  buildJobShareUrl,
+  buildSocialShareTargetUrl,
+  emitShareLoggedEvent,
+} from '../../lib/socialShare';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { Input } from '../ui/form-controls';
 import type { ToastItem } from '../ui/feedback-data';
 
 interface SocialShareStudioProps {
@@ -13,34 +21,30 @@ interface SocialShareStudioProps {
   job: JobDoc;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onShareLogged?: () => void;
+  embedded?: boolean;
 }
 
 type CardAspect = 'square' | 'story';
-
-function buildUtmUrl(job: JobDoc, platform: SharePlatform): string {
-  const origin =
-    typeof window !== 'undefined' ? window.location.origin : 'https://buildhire.app';
-  const params = new URLSearchParams({
-    job: job.slug,
-    utm_source: platform.toLowerCase(),
-    utm_medium: 'social',
-    utm_campaign: `job_${job.id}`,
-  });
-  return `${origin}/?${params.toString()}`;
-}
 
 export function SocialShareStudio({
   lang,
   job,
   onPushToast,
   onShareLogged,
+  embedded = false,
 }: SocialShareStudioProps) {
   const { user } = useAuth();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [aspect, setAspect] = useState<CardAspect>('square');
   const [rendering, setRendering] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const sharePreviewUrl = useMemo(() => buildJobShareUrl(job, 'COPY_LINK'), [job]);
+  const supportsNativeShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const logEvent = async (platform: SharePlatform) => {
+    emitShareLoggedEvent(job.id, platform);
     if (!user || !user.emailVerified) return;
     try {
       await recordShareEvent({ job, actorUid: user.uid, platform });
@@ -147,7 +151,11 @@ export function SocialShareStudio({
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '500 30px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(`${job.siteLocation}, ${job.country}  ·  ${job.employmentType.replace('_', ' ')}`, 130, y + 65);
+      ctx.fillText(
+        `${job.siteLocation}, ${job.country}  ·  ${job.employmentType.replace('_', ' ')}`,
+        130,
+        y + 65
+      );
 
       // Salary Figure
       ctx.fillStyle = '#FB923C';
@@ -169,7 +177,7 @@ export function SocialShareStudio({
       }
 
       // QR Code Block
-      const shareUrl = buildUtmUrl(job, aspect === 'story' ? 'SNAPCHAT' : 'INSTAGRAM');
+      const shareUrl = buildJobShareUrl(job, aspect === 'story' ? 'SNAPCHAT' : 'INSTAGRAM');
       try {
         const qrDataUrl = await QRCode.toDataURL(shareUrl, {
           width: 220,
@@ -206,82 +214,47 @@ export function SocialShareStudio({
     };
   }, [job, aspect]);
 
-  const handleDirectShare = (platform: SharePlatform) => {
-    const utmUrl = buildUtmUrl(job, platform);
-    const shareText = `${job.title} at ${job.companyName} (${job.siteLocation}, ${job.country}) — Apply on BuildHire`;
-
-    void logEvent(platform);
-
-    let targetUrl = '';
-    switch (platform) {
-      case 'FACEBOOK':
-        targetUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(utmUrl)}`;
-        break;
-      case 'X':
-        targetUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(utmUrl)}`;
-        break;
-      case 'LINKEDIN':
-        targetUrl = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(utmUrl)}`;
-        break;
-      case 'TELEGRAM':
-        targetUrl = `https://t.me/share/url?url=${encodeURIComponent(utmUrl)}&text=${encodeURIComponent(shareText)}`;
-        break;
-      case 'WHATSAPP':
-        targetUrl = `https://wa.me/?text=${encodeURIComponent(`${shareText} ${utmUrl}`)}`;
-        break;
-      default:
-        break;
-    }
-
-    if (targetUrl) {
-      const link = document.createElement('a');
-      link.href = targetUrl;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.click();
-      onPushToast({
-        tone: 'success',
-        title: lang === 'en' ? `Shared via ${platform}` : `تمت المشاركة عبر ${platform}`,
-        message: `utm_source=${platform.toLowerCase()}`,
-      });
-    }
-  };
-
   const handleCopyLink = async () => {
-    const utmUrl = buildUtmUrl(job, 'COPY_LINK');
+    const utmUrl = buildJobShareUrl(job, 'COPY_LINK');
     try {
       await navigator.clipboard.writeText(utmUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
       void logEvent('COPY_LINK');
       onPushToast({
         tone: 'success',
-        title: lang === 'en' ? 'UTM link copied' : 'تم نسخ الرابط المتتبع',
-        message: utmUrl.slice(0, 64),
+        title: lang === 'en' ? 'Job link copied' : 'تم نسخ رابط الوظيفة',
+        message: `${job.title} · utm_source=copy_link`,
       });
     } catch {
       onPushToast({
         tone: 'info',
-        title: lang === 'en' ? 'Share URL ready' : 'رابط المشاركة',
+        title: lang === 'en' ? 'Share URL ready' : 'رابط المشاركة جاهز',
         message: utmUrl,
       });
     }
   };
 
   const handleWebShare = async (platform: SharePlatform = 'WEB_SHARE') => {
-    const utmUrl = buildUtmUrl(job, platform);
+    const utmUrl = buildJobShareUrl(job, platform);
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
           title: `${job.title} — ${job.companyName}`,
-          text: `${job.siteLocation}, ${job.country}`,
+          text: buildJobShareText(job, lang),
           url: utmUrl,
         });
         void logEvent(platform);
         return;
       } catch {
-        // User cancelled or fallback to download
+        // User cancelled or unsupported; fall back cleanly
       }
     }
-    handleDownloadCard(platform);
+    if (platform === 'WEB_SHARE') {
+      await handleCopyLink();
+    } else {
+      handleDownloadCard(platform);
+    }
   };
 
   const handleDownloadCard = (platform?: SharePlatform) => {
@@ -309,16 +282,166 @@ export function SocialShareStudio({
     });
   };
 
-  const directChannels: { id: SharePlatform; label: string }[] = [
-    { id: 'FACEBOOK', label: 'Facebook' },
-    { id: 'X', label: 'X' },
-    { id: 'LINKEDIN', label: 'LinkedIn' },
-    { id: 'TELEGRAM', label: 'Telegram' },
-    { id: 'WHATSAPP', label: 'WhatsApp' },
-  ];
+  const body = (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          readOnly
+          value={sharePreviewUrl}
+          aria-label={lang === 'en' ? 'Tracked job share URL' : 'رابط مشاركة الوظيفة'}
+          onFocus={(e) => e.currentTarget.select()}
+          className="min-w-[220px] flex-1 font-mono text-xs text-muted-foreground"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="shrink-0 whitespace-nowrap"
+          onClick={() => void handleCopyLink()}
+        >
+          {copied ? (
+            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span>
+            {copied
+              ? lang === 'en'
+                ? 'Copied'
+                : 'تم النسخ'
+              : lang === 'en'
+                ? 'Copy Job Link'
+                : 'نسخ الرابط'}
+          </span>
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {DIRECT_SOCIAL_CHANNELS.map((ch) => {
+          const href = buildSocialShareTargetUrl(ch.id, job, undefined, lang);
+          return (
+            <a
+              key={ch.id}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                void logEvent(ch.id);
+                onPushToast({
+                  tone: 'success',
+                  title: lang === 'en' ? `Sharing on ${ch.label}` : `جاري المشاركة عبر ${ch.label}`,
+                  message: `${job.title} · utm_source=${ch.id.toLowerCase()}`,
+                });
+              }}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-secondary/60"
+            >
+              <span>{ch.label}</span>
+              <ExternalLink className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+            </a>
+          );
+        })}
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0 whitespace-nowrap"
+          onClick={() => void handleWebShare('INSTAGRAM')}
+        >
+          Instagram
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0 whitespace-nowrap"
+          onClick={() => void handleWebShare('SNAPCHAT')}
+        >
+          Snapchat
+        </Button>
+        {supportsNativeShare && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="shrink-0 whitespace-nowrap"
+            onClick={() => void handleWebShare('WEB_SHARE')}
+          >
+            <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{lang === 'en' ? 'Device Share' : 'مشاركة الجهاز'}</span>
+          </Button>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-border bg-secondary/40 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+          <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+            <button
+              type="button"
+              onClick={() => setAspect('square')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                aspect === 'square'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              1080×1080 (Instagram)
+            </button>
+            <button
+              type="button"
+              onClick={() => setAspect('story')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                aspect === 'story'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              1080×1920 (Story / Snap)
+            </button>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            className="shrink-0 whitespace-nowrap"
+            onClick={() => handleDownloadCard()}
+            disabled={rendering}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {lang === 'en' ? 'Download Share PNG' : 'تحميل بطاقة PNG'}
+            </span>
+          </Button>
+        </div>
+
+        <div className="flex justify-center overflow-hidden rounded-lg border border-border bg-slate-950 p-3">
+          <canvas
+            ref={canvasRef}
+            className={
+              aspect === 'square'
+                ? 'h-56 w-56 rounded-md object-contain'
+                : 'h-72 w-40 rounded-md object-contain'
+            }
+          />
+        </div>
+        <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <QrCode className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <span>
+            {lang === 'en'
+              ? 'QR code links directly to this posting with UTM source attribution.'
+              : 'يرتبط رمز QR مباشرة بهذه الوظيفة مع تتبع مصدر الزيارة UTM.'}
+          </span>
+        </p>
+      </div>
+    </div>
+  );
+
+  if (embedded) {
+    return body;
+  }
 
   return (
-    <Card>
+    <Card id="social-share-studio">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Share2 className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -335,93 +458,7 @@ export function SocialShareStudio({
         </CardDescription>
       </CardHeader>
 
-      <CardContent className="space-y-4">
-        <div className="flex flex-wrap gap-2">
-          {directChannels.map((ch) => (
-            <Button
-              key={ch.id}
-              size="sm"
-              variant="outline"
-              onClick={() => handleDirectShare(ch.id)}
-            >
-              {ch.label}
-            </Button>
-          ))}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void handleWebShare('INSTAGRAM')}
-          >
-            Instagram
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void handleWebShare('SNAPCHAT')}
-          >
-            Snapchat
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => void handleCopyLink()}>
-            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{lang === 'en' ? 'Copy UTM Link' : 'نسخ الرابط'}</span>
-          </Button>
-        </div>
-
-        <div className="rounded-lg border border-border bg-secondary/40 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
-            <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
-              <button
-                type="button"
-                onClick={() => setAspect('square')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                  aspect === 'square'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                1080×1080 (Instagram)
-              </button>
-              <button
-                type="button"
-                onClick={() => setAspect('story')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                  aspect === 'story'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                1080×1920 (Story / Snap)
-              </button>
-            </div>
-
-            <Button size="sm" onClick={() => handleDownloadCard()} disabled={rendering}>
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>
-                {lang === 'en' ? 'Download Share PNG' : 'تحميل بطاقة PNG'}
-              </span>
-            </Button>
-          </div>
-
-          <div className="flex justify-center overflow-hidden rounded-lg border border-border bg-slate-950 p-3">
-            <canvas
-              ref={canvasRef}
-              className={
-                aspect === 'square'
-                  ? 'h-56 w-56 rounded-md object-contain'
-                  : 'h-72 w-40 rounded-md object-contain'
-              }
-            />
-          </div>
-          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <QrCode className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-            <span>
-              {lang === 'en'
-                ? 'QR code links directly to this posting with UTM source attribution.'
-                : 'يرتبط رمز QR مباشرة بهذه الوظيفة مع تتبع مصدر الزيارة UTM.'}
-            </span>
-          </p>
-        </div>
-      </CardContent>
+      <CardContent>{body}</CardContent>
     </Card>
   );
 }

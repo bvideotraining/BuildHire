@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -20,6 +21,12 @@ import {
 } from './firebase';
 import type { ApplicationStatus, JobApplicationDoc } from './jobsFirestore';
 import type { ResumeBankExtractionRow, ResumeBankSourceSection } from './resumeBankSheet';
+import {
+  buildInterviewSalarySummaryBuckets,
+  type CategoryMetaOption,
+  type InterviewSalaryInputJob,
+  type InterviewSalarySummaryBucket,
+} from './salaryFilter.ts';
 
 export type InterviewChannelStatus = 'Call' | 'Online' | 'Office';
 
@@ -53,6 +60,7 @@ export interface InterviewMonitorDoc {
   candidateName: string;
   jobId: string;
   jobTitle: string;
+  categorySlug?: string;
   area: string;
   mobileNo: string;
   currentStatus: InterviewChannelStatus;
@@ -71,6 +79,7 @@ export interface InterviewMonitorInput {
   candidateName: string;
   jobId: string;
   jobTitle: string;
+  categorySlug?: string;
   area: string;
   mobileNo: string;
   currentStatus: InterviewChannelStatus;
@@ -81,6 +90,13 @@ export interface InterviewMonitorInput {
   interviewTime: string;
   decision: InterviewDecision;
   notes: string;
+}
+
+export interface InterviewSalarySummaryDoc {
+  employerUid: string;
+  recordCount: number;
+  buckets: InterviewSalarySummaryBucket[];
+  updatedAt?: Timestamp;
 }
 
 export const INTERVIEW_CHANNEL_OPTIONS: Array<{
@@ -341,6 +357,7 @@ export function sanitizeInterviewMonitorInput(
     candidateName,
     jobId: (input.jobId ?? '').trim().slice(0, 128),
     jobTitle,
+    categorySlug: (input.categorySlug ?? '').trim().slice(0, 80),
     area: (input.area ?? '').trim().slice(0, 120),
     mobileNo: (input.mobileNo ?? '').trim().slice(0, 40),
     currentStatus: channel,
@@ -866,6 +883,7 @@ export async function updateInterviewMonitor(
     candidateName: patch.candidateName ?? existing.candidateName,
     jobId: patch.jobId ?? existing.jobId,
     jobTitle: patch.jobTitle ?? existing.jobTitle,
+    categorySlug: patch.categorySlug ?? existing.categorySlug ?? '',
     area: patch.area ?? existing.area,
     mobileNo: patch.mobileNo ?? existing.mobileNo,
     currentStatus: patch.currentStatus ?? existing.currentStatus,
@@ -932,3 +950,86 @@ export async function syncInterviewMonitorFromPipelineStage(
     // Non-blocking sync when application stage updates
   }
 }
+
+export async function syncInterviewSalarySummary(params: {
+  employerUid: string;
+  monitors: InterviewMonitorDoc[];
+  jobs: InterviewSalaryInputJob[];
+  categories: CategoryMetaOption[];
+}): Promise<void> {
+  const cleanEmployerUid = sanitizeMonitorId(params.employerUid);
+  const scopedMonitors = params.monitors.filter((m) => m.employerUid === cleanEmployerUid);
+  const buckets = buildInterviewSalarySummaryBuckets(
+    scopedMonitors,
+    params.jobs,
+    params.categories
+  );
+  const recordCount = buckets.reduce((sum, b) => sum + b.sampleCount, 0);
+  const ref = doc(db, 'interviewSalarySummaries', cleanEmployerUid);
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        recordCount,
+        buckets,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        employerUid: cleanEmployerUid,
+        recordCount,
+        buckets,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('buildhire:salary-trends-updated'));
+    }
+  } catch {
+    // Non-blocking aggregate sync
+  }
+}
+
+export async function syncAllInterviewSalarySummariesForMonitors(params: {
+  actorUid: string;
+  isAdmin: boolean;
+  monitors: InterviewMonitorDoc[];
+  jobs: InterviewSalaryInputJob[];
+  categories: CategoryMetaOption[];
+}): Promise<void> {
+  const targetEmployerUids = params.isAdmin
+    ? Array.from(new Set(params.monitors.map((m) => m.employerUid).filter(Boolean)))
+    : [params.actorUid];
+
+  if (!targetEmployerUids.includes(params.actorUid) && params.actorUid) {
+    targetEmployerUids.push(params.actorUid);
+  }
+
+  await Promise.all(
+    targetEmployerUids.map((empUid) =>
+      syncInterviewSalarySummary({
+        employerUid: empUid,
+        monitors: params.monitors,
+        jobs: params.jobs,
+        categories: params.categories,
+      })
+    )
+  );
+}
+
+export async function fetchPublicInterviewSalarySummaries(): Promise<
+  InterviewSalarySummaryDoc[]
+> {
+  const path = 'interviewSalarySummaries';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs.map((d) => ({
+      ...(d.data() as InterviewSalarySummaryDoc),
+      employerUid: (d.data() as InterviewSalarySummaryDoc).employerUid || d.id,
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+

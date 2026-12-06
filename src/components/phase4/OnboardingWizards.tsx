@@ -1,9 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Building2, Check, HardHat, Save, ShieldCheck } from 'lucide-react';
+import {
+  Building2,
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  HardHat,
+  Palette,
+  Save,
+  ShieldCheck,
+} from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import {
   getEmployerCompany,
   getSeekerProfile,
+  isProfileSlugAvailable,
   saveEmployerCompany,
   saveSeekerProfile,
   type AvailabilityStatus,
@@ -18,6 +29,15 @@ import {
   getDropdownOptionLabel,
   getVisibleDropdownOptions,
 } from '../../lib/dropdownCatalog';
+import {
+  buildPublicProfileUrl,
+  dispatchOpenPublicProfile,
+  generateDefaultProfileSlug,
+  PUBLIC_PROFILE_THEMES,
+  resolveEffectiveProfileSlug,
+  resolvePublicProfileThemeId,
+  sanitizeCustomProfileSlug,
+} from '../../lib/publicProfile';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { Input, Label, Select, Switch, Textarea } from '../ui/form-controls';
@@ -77,6 +97,8 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
   const [seekerLoading, setSeekerLoading] = useState(false);
   const [seekerSaving, setSeekerSaving] = useState(false);
   const [seekerError, setSeekerError] = useState<string | null>(null);
+  const [seekerSlugStatus, setSeekerSlugStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
+  const [seekerHasSavedProfile, setSeekerHasSavedProfile] = useState(false);
   const [seekerForm, setSeekerForm] = useState<Omit<SeekerProfileInput, 'completenessScore'>>({
     displayName: '',
     headline: '',
@@ -90,6 +112,10 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
     privacy: 'EMPLOYERS_ONLY',
     certificationsText: '',
     skillsText: '',
+    profileSlug: '',
+    profileThemeId: 'cobalt-horizon',
+    defaultExpectedSalary: undefined,
+    defaultCoverPitch: '',
   });
 
   // Employer wizard state
@@ -117,6 +143,7 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
       try {
         const existing = await getSeekerProfile(user.uid);
         if (existing) {
+          setSeekerHasSavedProfile(true);
           setSeekerForm({
             displayName: existing.displayName,
             headline: existing.headline,
@@ -130,12 +157,25 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
             privacy: existing.privacy,
             certificationsText: existing.certificationsText,
             skillsText: existing.skillsText,
+            profileSlug:
+              existing.profileSlug ||
+              generateDefaultProfileSlug(existing.displayName, user.uid),
+            profileThemeId: resolvePublicProfileThemeId(existing.profileThemeId),
+            defaultExpectedSalary: existing.defaultExpectedSalary,
+            defaultCoverPitch: existing.defaultCoverPitch ?? '',
           });
         } else {
+          setSeekerHasSavedProfile(false);
           setSeekerForm((prev) => ({
             ...prev,
             displayName: prev.displayName || userDoc?.displayName || user.displayName || '',
             specialization: userDoc?.specialization ?? prev.specialization,
+            profileSlug:
+              prev.profileSlug ||
+              generateDefaultProfileSlug(
+                userDoc?.displayName || user.displayName || '',
+                user.uid
+              ),
           }));
         }
       } catch (err) {
@@ -184,22 +224,70 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
       return;
     }
 
+    const normalizedSlug =
+      sanitizeCustomProfileSlug(seekerForm.profileSlug) ||
+      generateDefaultProfileSlug(seekerForm.displayName, user.uid);
+
     setSeekerSaving(true);
     try {
-      await saveSeekerProfile(user.uid, {
+      const available = await isProfileSlugAvailable(normalizedSlug, user.uid);
+      if (!available) {
+        setSeekerSlugStatus('taken');
+        setSeekerError(
+          lang === 'en'
+            ? `The custom profile URL "${normalizedSlug}" is already claimed by another public profile. Please choose a unique URL slug.`
+            : `الرابط "${normalizedSlug}" مستخدم بالفعل في ملف عام آخر. اختر رابطاً مختلفاً.`
+        );
+        setSeekerSaving(false);
+        return;
+      }
+
+      const saved = await saveSeekerProfile(user.uid, {
         ...seekerForm,
+        profileSlug: normalizedSlug,
+        profileThemeId: resolvePublicProfileThemeId(seekerForm.profileThemeId),
         completenessScore,
       });
+      setSeekerHasSavedProfile(true);
+      setSeekerSlugStatus('available');
+      setSeekerForm((p) => ({
+        ...p,
+        profileSlug: saved.profileSlug || normalizedSlug,
+        profileThemeId: saved.profileThemeId || p.profileThemeId,
+      }));
       onPushToast({
         tone: 'success',
         title: lang === 'en' ? 'Seeker profile saved' : 'تم حفظ ملف الباحث عن عمل',
-        message: `${completenessScore}% ${lang === 'en' ? 'complete' : 'مكتمل'}`,
+        message: `${completenessScore}% ${lang === 'en' ? 'complete' : 'مكتمل'} · ${buildPublicProfileUrl(saved.profileSlug || normalizedSlug)}`,
       });
     } catch (err) {
       setSeekerError(err instanceof Error ? err.message : 'Failed to save seeker profile.');
     } finally {
       setSeekerSaving(false);
     }
+  };
+
+  const effectiveSeekerSlug = useMemo(
+    () =>
+      resolveEffectiveProfileSlug({
+        profileSlug: seekerForm.profileSlug,
+        displayName: seekerForm.displayName,
+        uid: user?.uid,
+      }),
+    [seekerForm.profileSlug, seekerForm.displayName, user?.uid]
+  );
+
+  const previewSeekerProfileUrl = useMemo(
+    () => buildPublicProfileUrl(effectiveSeekerSlug),
+    [effectiveSeekerSlug]
+  );
+
+  const handleCheckSlugAvailability = async () => {
+    const clean = sanitizeCustomProfileSlug(seekerForm.profileSlug) || effectiveSeekerSlug;
+    setSeekerForm((p) => ({ ...p, profileSlug: clean }));
+    setSeekerSlugStatus('checking');
+    const ok = await isProfileSlugAvailable(clean, user?.uid);
+    setSeekerSlugStatus(ok ? 'available' : 'taken');
   };
 
   const handleSaveEmployer = async () => {
@@ -332,23 +420,20 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                   <button
                     key={s.step}
                     type="button"
-                    onClick={() => setSeekerStep(s.step)}
+                    onClick={() => {
+                      setSeekerStep(s.step);
+                      document
+                        .getElementById(`seeker-section-${s.step}`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }}
                     className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-start text-xs font-medium transition-colors ${
                       seekerStep === s.step
                         ? 'border-primary bg-orange-50/70 text-foreground dark:bg-orange-950/20'
                         : 'border-border bg-card text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-semibold ${
-                        seekerStep > s.step
-                          ? 'bg-emerald-600 text-white'
-                          : seekerStep === s.step
-                            ? 'bg-primary text-primary-foreground'
-                            : 'bg-secondary text-muted-foreground'
-                      }`}
-                    >
-                      {seekerStep > s.step ? <Check className="h-3 w-3" /> : s.step}
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-[11px] font-semibold text-primary">
+                      {s.step}
                     </span>
                     <span className="truncate">{s.label[lang]}</span>
                   </button>
@@ -356,7 +441,7 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
               </div>
             </CardHeader>
 
-            <CardContent className="space-y-5">
+            <CardContent className="space-y-6">
               {seekerLoading ? (
                 <div className="space-y-3">
                   <Skeleton className="h-10 w-full" />
@@ -365,7 +450,10 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                 </div>
               ) : (
                 <>
-                  {seekerStep === 1 && (
+                  <div id="seeker-section-1" className="space-y-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      1. {seekerSteps[0].label[lang]}
+                    </h3>
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <div className="space-y-1.5">
                         <Label htmlFor="sk-name">
@@ -477,9 +565,12 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                         </Select>
                       </div>
                     </div>
-                  )}
+                  </div>
 
-                  {seekerStep === 2 && (
+                  <div id="seeker-section-2" className="space-y-4 border-t border-border pt-5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      2. {seekerSteps[1].label[lang]}
+                    </h3>
                     <div className="space-y-5">
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         <div className="space-y-1.5">
@@ -562,9 +653,12 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                         />
                       </div>
                     </div>
-                  )}
+                  </div>
 
-                  {seekerStep === 3 && (
+                  <div id="seeker-section-3" className="space-y-4 border-t border-border pt-5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      3. {seekerSteps[2].label[lang]} &amp; {lang === 'en' ? 'Quick Apply Defaults' : 'إعدادات التقديم السريع'}
+                    </h3>
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <div className="space-y-1.5">
                         <Label htmlFor="sk-certs">
@@ -622,8 +716,200 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                             : 'يُفرض مباشرة عبر قواعد Firestore: الملفات غير العامة ترفض القراءة لغير المالك.'}
                         </p>
                       </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="sk-default-salary">
+                          {lang === 'en'
+                            ? 'Default Expected Salary (L.E. / month — Quick Apply)'
+                            : 'الراتب المتوقع الافتراضي (ج.م / شهرياً — للتقديم السريع)'}
+                        </Label>
+                        <Input
+                          id="sk-default-salary"
+                          type="number"
+                          min={0}
+                          max={1000000}
+                          className="font-mono tabular-nums"
+                          value={seekerForm.defaultExpectedSalary ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            setSeekerForm((p) => ({
+                              ...p,
+                              defaultExpectedSalary: raw ? Math.max(0, Number(raw) || 0) : undefined,
+                            }));
+                          }}
+                          placeholder={lang === 'en' ? 'e.g. 25000' : 'مثال: 25000'}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="sk-default-pitch">
+                          {lang === 'en'
+                            ? 'Default Quick-Apply Cover Pitch'
+                            : 'رسالة التقديم السريع الافتراضية'}
+                        </Label>
+                        <Textarea
+                          id="sk-default-pitch"
+                          rows={2}
+                          value={seekerForm.defaultCoverPitch ?? ''}
+                          onChange={(e) =>
+                            setSeekerForm((p) => ({ ...p, defaultCoverPitch: e.target.value }))
+                          }
+                          placeholder={
+                            lang === 'en'
+                              ? 'Pre-filled automatically when you tap Quick Apply on any job...'
+                              : 'تُعبأ تلقائياً عند الضغط على تقديم سريع لأي وظيفة...'
+                          }
+                        />
+                      </div>
                     </div>
-                  )}
+
+                    {/* Public LinkedIn-Style Profile URL & Colorful Template Picker */}
+                    <div className="space-y-4 rounded-xl border border-border bg-secondary/25 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Globe className="h-4 w-4 text-primary" aria-hidden="true" />
+                          <div>
+                            <p className="text-xs font-bold uppercase tracking-wider text-foreground">
+                              {lang === 'en'
+                                ? 'Public LinkedIn-Style CV Profile Link & Template'
+                                : 'رابط ملف السيرة الذاتية العام والقالب الملون'}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {lang === 'en'
+                                ? 'Share a standalone full-page CV profile with employers or on social media. Set visibility to "Public" above for anyone with the link to view.'
+                                : 'شارك صفحة سيرة ذاتية مستقلة مع أصحاب العمل. اختر خصوصية "عام" أعلاه ليتمكن أي زائر من فتح الرابط.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {seekerHasSavedProfile && (
+                          <a
+                            href={previewSeekerProfileUrl}
+                            onClick={(e) => {
+                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                                e.preventDefault();
+                                dispatchOpenPublicProfile(effectiveSeekerSlug);
+                              }
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {lang === 'en' ? 'Open Full-Page CV' : 'فتح صفحة السيرة الكاملة'}
+                            </span>
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="grid gap-4 md:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="sk-profile-slug">
+                            {lang === 'en' ? 'Custom Profile URL Slug' : 'معرّف الرابط المخصص (Slug)'}
+                          </Label>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              id="sk-profile-slug"
+                              value={seekerForm.profileSlug ?? ''}
+                              onChange={(e) => {
+                                setSeekerSlugStatus('idle');
+                                setSeekerForm((p) => ({
+                                  ...p,
+                                  profileSlug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+                                }));
+                              }}
+                              placeholder="tariq-el-mansoury"
+                              className="font-mono text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void handleCheckSlugAvailability()}
+                              className="whitespace-nowrap shrink-0"
+                            >
+                              {lang === 'en' ? 'Check URL' : 'فحص الرابط'}
+                            </Button>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-mono text-muted-foreground break-all">
+                              {previewSeekerProfileUrl}
+                            </span>
+                            {seekerSlugStatus === 'available' && (
+                              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                {lang === 'en' ? 'Available' : 'متاح'}
+                              </span>
+                            )}
+                            {seekerSlugStatus === 'taken' && (
+                              <span className="font-semibold text-destructive">
+                                {lang === 'en' ? 'Already in use' : 'مستخدم مسبقاً'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <Label className="flex items-center gap-1.5">
+                            <Palette className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                            <span>
+                              {lang === 'en'
+                                ? 'Colorful Full-Page Template'
+                                : 'قالب صفحة السيرة الملونة'}
+                            </span>
+                          </Label>
+                          <div className="grid grid-cols-5 gap-2">
+                            {PUBLIC_PROFILE_THEMES.map((tpl) => {
+                              const selected =
+                                resolvePublicProfileThemeId(seekerForm.profileThemeId) === tpl.id;
+                              return (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setSeekerForm((p) => ({ ...p, profileThemeId: tpl.id }))
+                                  }
+                                  title={lang === 'ar' ? tpl.nameAr : tpl.nameEn}
+                                  className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-[10px] font-medium transition-all ${
+                                    selected
+                                      ? 'border-foreground bg-card ring-2 ring-primary/35'
+                                      : 'border-border bg-card/60 hover:border-foreground/40'
+                                  }`}
+                                >
+                                  <span
+                                    className="h-5 w-full rounded-sm"
+                                    style={{
+                                      background: `linear-gradient(135deg, ${tpl.swatchPrimary}, ${tpl.swatchSecondary})`,
+                                    }}
+                                  />
+                                  <span className="w-full truncate text-center">
+                                    {(lang === 'ar' ? tpl.nameAr : tpl.nameEn).split(' ')[0]}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(previewSeekerProfileUrl);
+                            onPushToast({
+                              tone: 'success',
+                              title: lang === 'en' ? 'Profile URL Copied' : 'تم نسخ الرابط',
+                              message: previewSeekerProfileUrl,
+                            });
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{lang === 'en' ? 'Copy Profile URL' : 'نسخ رابط الملف'}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
 
                   {seekerError && (
                     <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
@@ -631,30 +917,10 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                    <div className="flex items-center gap-2">
-                      {seekerStep > 1 && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setSeekerStep((s) => (s === 3 ? 2 : 1))}
-                        >
-                          {lang === 'en' ? 'Previous Step' : 'السابق'}
-                        </Button>
-                      )}
-                      {seekerStep < 3 && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setSeekerStep((s) => (s === 1 ? 2 : 3))}
-                        >
-                          {lang === 'en' ? 'Next Step' : 'التالي'}
-                        </Button>
-                      )}
-                    </div>
-
+                  <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
                     <Button
                       size="sm"
+                      className="min-h-10"
                       disabled={seekerSaving}
                       onClick={() => void handleSaveSeeker()}
                     >

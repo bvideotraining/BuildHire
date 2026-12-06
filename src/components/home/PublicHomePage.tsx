@@ -18,6 +18,8 @@ import {
   MapPin,
   RefreshCw,
   Search,
+  Send,
+  Share2,
   ShieldAlert,
   ShoppingCart,
   SlidersHorizontal,
@@ -48,6 +50,8 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { CmsBlocksRenderer, SocialShareBar } from '../cms/CmsPublicRenderer';
+import { QuickApplyDrawer } from '../phase5/QuickApplyDrawer';
+import { ShareJobDialog } from '../phase5/ShareJobDialog';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { EmptyState, Skeleton, type ToastItem } from '../ui/feedback-data';
@@ -181,6 +185,9 @@ export function PublicHomePage({
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 6;
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [sharingJob, setSharingJob] = useState<JobDoc | null>(null);
+  const [quickApplyJob, setQuickApplyJob] = useState<JobDoc | null>(null);
+  const [discoveryTab, setDiscoveryTab] = useState<'specialty' | 'level' | 'city'>('specialty');
 
   const loadJobs = useCallback(async () => {
     setLoading(true);
@@ -307,6 +314,17 @@ export function PublicHomePage({
     }
     return counts;
   }, [publishedJobs, visibleExperienceLevels]);
+
+  const cityCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const city of visibleCities) {
+      counts.set(
+        city.value,
+        publishedJobs.filter((job) => matchesEgyptCity(job.siteLocation, city.value)).length
+      );
+    }
+    return counts;
+  }, [publishedJobs, visibleCities]);
 
   const latestJobs = useMemo(() => {
     return [...publishedJobs]
@@ -488,7 +506,7 @@ export function PublicHomePage({
           className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-transparent to-slate-950/35"
         />
 
-        <div className="relative mx-auto max-w-7xl px-6 py-16 sm:py-20 lg:py-24">
+        <div className="relative mx-auto max-w-7xl px-6 py-10 sm:py-14 lg:py-16">
           <div className="max-w-3xl space-y-5">
             <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-orange-400">
               <HardHat className="h-4 w-4" aria-hidden="true" />
@@ -554,15 +572,15 @@ export function PublicHomePage({
             </div>
           </div>
 
-          {/* Integrated Hero Job Search Bar */}
+          {/* Streamlined 3-Field Hero Quick Job Search Bar */}
           <form
             onSubmit={handleHeroSearchSubmit}
-            className="mt-10 rounded-xl border border-slate-700/80 bg-card/95 p-4 shadow-xl backdrop-blur-md sm:p-5"
+            className="mt-8 rounded-xl border border-slate-700/80 bg-card/95 p-4 shadow-xl backdrop-blur-md sm:p-5"
           >
             <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-              <div className="space-y-1.5 md:col-span-4">
+              <div className="space-y-1.5 md:col-span-5">
                 <Label htmlFor="hero-search-keyword">
-                  {lang === 'en' ? 'Job Title, Skill, or City' : 'المسمى الوظيفي أو المهارة أو المدينة'}
+                  {lang === 'en' ? 'Job Title, Skill, or Company' : 'المسمى الوظيفي أو المهارة أو الشركة'}
                 </Label>
                 <div className="relative">
                   <Search
@@ -571,7 +589,7 @@ export function PublicHomePage({
                   />
                   <Input
                     id="hero-search-keyword"
-                    className="ps-9"
+                    className="min-h-11 ps-9"
                     value={keyword}
                     onChange={(e) => setKeyword(e.target.value)}
                     placeholder={
@@ -583,12 +601,13 @@ export function PublicHomePage({
                 </div>
               </div>
 
-              <div className="space-y-1.5 md:col-span-2">
+              <div className="space-y-1.5 md:col-span-3">
                 <Label htmlFor="hero-search-city">
                   {lang === 'en' ? 'City (Egypt)' : 'المدينة (مصر)'}
                 </Label>
                 <Select
                   id="hero-search-city"
+                  className="min-h-11"
                   value={cityFilter}
                   onChange={(e) => setCityFilter(e.target.value)}
                 >
@@ -601,46 +620,27 @@ export function PublicHomePage({
                 </Select>
               </div>
 
-              <div className="space-y-1.5 md:col-span-3">
+              <div className="space-y-1.5 md:col-span-4">
                 <Label htmlFor="hero-search-category">
-                  {lang === 'en' ? 'Category' : 'التخصص'}
+                  {lang === 'en' ? 'Trade / Engineering Track' : 'التخصص أو المسار'}
                 </Label>
-                <Select
-                  id="hero-search-category"
-                  value={categorySlug}
-                  onChange={(e) => setCategorySlug(e.target.value)}
-                >
-                  <option value="ALL">{lang === 'en' ? 'All Categories' : 'كل التخصصات'}</option>
-                  {visibleCategories.map((cat) => (
-                    <option key={cat.value} value={cat.value}>
-                      {lang === 'en' ? cat.labelEn : cat.labelAr}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <div className="space-y-1.5 md:col-span-3">
-                <Label htmlFor="hero-search-level">
-                  {lang === 'en' ? 'Career Level' : 'المستوى الوظيفي'}
-                </Label>
-                <div className="flex gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
                   <Select
-                    id="hero-search-level"
-                    value={experienceLevel}
-                    onChange={(e) =>
-                      setExperienceLevel(e.target.value as 'ALL' | ExperienceLevel)
-                    }
+                    id="hero-search-category"
+                    className="min-h-11 flex-1"
+                    value={categorySlug}
+                    onChange={(e) => setCategorySlug(e.target.value)}
                   >
-                    <option value="ALL">{lang === 'en' ? 'Any Level' : 'كل المستويات'}</option>
-                    {visibleExperienceLevels.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {lang === 'en' ? item.labelEn : item.labelAr}
+                    <option value="ALL">{lang === 'en' ? 'All Tracks' : 'كل التخصصات'}</option>
+                    {visibleCategories.map((cat) => (
+                      <option key={cat.value} value={cat.value}>
+                        {lang === 'en' ? cat.labelEn : cat.labelAr}
                       </option>
                     ))}
                   </Select>
-                  <Button type="submit" className="shrink-0 px-5">
+                  <Button type="submit" className="min-h-11 shrink-0 px-5 whitespace-nowrap">
                     <Search className="h-4 w-4" aria-hidden="true" />
-                    <span>{lang === 'en' ? 'Search' : 'بحث'}</span>
+                    <span>{lang === 'en' ? 'Find Jobs' : 'بحث'}</span>
                   </Button>
                 </div>
               </div>
@@ -884,17 +884,53 @@ export function PublicHomePage({
                             lang
                           )}
                         </span>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setSelectedJobId(job.id);
-                            scrollToBrowse();
-                          }}
-                        >
-                          <span>{lang === 'en' ? 'Inspect Role' : 'معاينة الوظيفة'}</span>
-                          <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant={appliedJobIds.has(job.id) ? 'secondary' : 'default'}
+                            className="whitespace-nowrap shrink-0"
+                            onClick={() => setQuickApplyJob(job)}
+                          >
+                            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {appliedJobIds.has(job.id)
+                                ? lang === 'en'
+                                  ? 'Applied'
+                                  : 'تم التقديم'
+                                : lang === 'en'
+                                  ? 'Quick Apply'
+                                  : 'تقديم سريع'}
+                            </span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setSharingJob(job)}
+                            aria-label={
+                              lang === 'en'
+                                ? `Share ${job.title} on social media`
+                                : `مشاركة ${job.title}`
+                            }
+                            title={
+                              lang === 'en'
+                                ? 'Share on social media'
+                                : 'مشاركة عبر وسائل التواصل'
+                            }
+                          >
+                            <Share2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setSelectedJobId(job.id);
+                              scrollToBrowse();
+                            }}
+                          >
+                            <span>{lang === 'en' ? 'Inspect' : 'معاينة'}</span>
+                            <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+                          </Button>
+                        </div>
                       </div>
                     </CardContent>
                   </Card>
@@ -904,145 +940,196 @@ export function PublicHomePage({
           )}
         </section>
 
-        {/* 3. Browse Jobs by Career Level */}
-        <section id="home-career-levels" className="space-y-6">
-          <div className="space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-              {lang === 'en' ? 'Career Progression' : 'التدرج المهني'}
-            </p>
-            <h2 className="font-display text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
-              {lang === 'en' ? 'Browse Jobs by Career Level' : 'تصفح الوظائف حسب المستوى الوظيفي'}
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              {lang === 'en'
-                ? 'Select your experience tier from entry-level site support to senior project leadership.'
-                : 'اختر مستوى خبرتك من الوظائف المبتدئة إلى القيادة الهندسية وإدارة المشاريع.'}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {visibleExperienceLevels.map((item) => {
-              const count = careerLevelCounts[item.value] ?? 0;
-              const isActive = experienceLevel === item.value;
-              const meta = CAREER_LEVEL_META[item.value];
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectCareerLevel(item.value)}
-                  className={`group flex flex-col justify-between rounded-xl border p-5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-                    isActive
-                      ? 'border-primary bg-orange-50/50 dark:bg-orange-950/20'
-                      : 'border-border bg-card hover:border-primary/50 hover:bg-secondary/40'
-                  }`}
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold uppercase tracking-wider text-primary">
-                        {item.value}
-                      </span>
-                      <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                        {count} {lang === 'en' ? 'jobs' : 'وظيفة'}
-                      </span>
-                    </div>
-                    <h3 className="font-display text-base font-semibold text-foreground group-hover:text-primary">
-                      {lang === 'en' ? item.labelEn : item.labelAr}
-                    </h3>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {meta
-                        ? lang === 'en'
-                          ? meta.subtitleEn
-                          : meta.subtitleAr
-                        : lang === 'en'
-                          ? 'Browse active openings matching this experience tier.'
-                          : 'تصفح الوظائف النشطة المناسبة لهذا المستوى الوظيفي.'}
-                    </p>
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground">
-                    <span>
-                      {meta
-                        ? lang === 'en'
-                          ? meta.yearsEn
-                          : meta.yearsAr
-                        : item.meta || (lang === 'en' ? 'Active tier' : 'مستوى نشط')}
-                    </span>
-                    <ArrowRight
-                      className="h-3.5 w-3.5 text-primary transition-transform group-hover:translate-x-0.5 rtl:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 4. Browse Jobs by Category */}
-        <section id="home-categories" className="space-y-6">
+        {/* 3. Unified Tabbed Discovery Explorer (By Specialty | By Level | By City) */}
+        <section id="home-discovery" className="space-y-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-                {lang === 'en' ? 'Disciplines & Trades' : 'التخصصات والحرف'}
+                {lang === 'en' ? 'Structured Job Discovery' : 'استكشاف الوظائف المنظم'}
               </p>
               <h2 className="font-display text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
-                {lang === 'en' ? 'Browse Jobs by Category' : 'تصفح الوظائف حسب التخصص'}
-              </h2>
-              <p className="text-sm text-muted-foreground">
                 {lang === 'en'
-                  ? `Filter instantly across all ${visibleCategories.length} construction field trades, engineering disciplines, and site-office tracks.`
-                  : 'اختر أي تخصص من المجالات الميدانية والهندسية والإدارية والمحاسبية.'}
-              </p>
+                  ? 'Explore Openings by Track, Level, or City'
+                  : 'استكشف الوظائف حسب التخصص أو المستوى أو المدينة'}
+              </h2>
             </div>
-            {categorySlug !== 'ALL' && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setCategorySlug('ALL')}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="tablist"
+                aria-label={lang === 'en' ? 'Job discovery mode' : 'طريقة الاستكشاف'}
+                className="flex items-center gap-1 rounded-lg border border-border bg-secondary p-1"
               >
-                {lang === 'en' ? 'Show All Categories' : 'عرض جميع التخصصات'}
-              </Button>
-            )}
+                {(
+                  [
+                    { id: 'specialty', en: 'By Specialty', ar: 'حسب التخصص' },
+                    { id: 'level', en: 'By Level', ar: 'حسب المستوى' },
+                    { id: 'city', en: 'By City', ar: 'حسب المدينة' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={discoveryTab === tab.id}
+                    onClick={() => setDiscoveryTab(tab.id)}
+                    className={`min-h-9 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      discoveryTab === tab.id
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {lang === 'ar' ? tab.ar : tab.en}
+                  </button>
+                ))}
+              </div>
+
+              {hasActiveFilters && (
+                <Button size="sm" variant="outline" onClick={resetAllFilters}>
+                  {lang === 'en' ? 'Clear Filters' : 'مسح الفلاتر'}
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            {visibleCategories.map((cat) => {
-              const Icon = getCategoryIcon(cat.value);
-              const count = categoryCounts.get(cat.value) ?? 0;
-              const isActive = categorySlug === cat.value;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => handleSelectCategory(cat.value)}
-                  className={`group flex flex-col justify-between rounded-xl border p-4 text-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-                    isActive
-                      ? 'border-primary bg-orange-50/50 dark:bg-orange-950/20'
-                      : 'border-border bg-card hover:border-primary/50 hover:bg-secondary/40'
-                  }`}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-secondary text-foreground group-hover:border-primary/40 group-hover:text-primary">
-                        <Icon className="h-4 w-4" aria-hidden="true" />
+          {discoveryTab === 'specialty' && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              {visibleCategories.map((cat) => {
+                const Icon = getCategoryIcon(cat.value);
+                const count = categoryCounts.get(cat.value) ?? 0;
+                const isActive = categorySlug === cat.value;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => handleSelectCategory(cat.value)}
+                    className={`group flex flex-col justify-between rounded-xl border p-4 text-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                      isActive
+                        ? 'border-primary bg-orange-50/50 dark:bg-orange-950/20'
+                        : 'border-border bg-card hover:border-primary/50 hover:bg-secondary/40'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-secondary text-foreground group-hover:border-primary/40 group-hover:text-primary">
+                          <Icon className="h-4 w-4" aria-hidden="true" />
+                        </div>
+                        <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                          {count}
+                        </span>
                       </div>
-                      <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                        {count}
-                      </span>
+
+                      <h3 className="font-display text-sm font-semibold leading-snug text-foreground group-hover:text-primary">
+                        {lang === 'en' ? cat.labelEn : cat.labelAr}
+                      </h3>
                     </div>
 
-                    <h3 className="font-display text-sm font-semibold leading-snug text-foreground group-hover:text-primary">
-                      {lang === 'en' ? cat.labelEn : cat.labelAr}
-                    </h3>
-                  </div>
+                    <p className="mt-3 border-t border-border pt-2.5 text-[11px] font-medium text-muted-foreground">
+                      {getTrackGroupLabel(cat.meta || 'SITE_ENGINEERING', lang)}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-                  <p className="mt-3 border-t border-border pt-2.5 text-[11px] font-medium text-muted-foreground">
-                    {getTrackGroupLabel(cat.meta || 'SITE_ENGINEERING', lang)}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
+          {discoveryTab === 'level' && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {visibleExperienceLevels.map((item) => {
+                const count = careerLevelCounts[item.value] ?? 0;
+                const isActive = experienceLevel === item.value;
+                const meta = CAREER_LEVEL_META[item.value];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectCareerLevel(item.value)}
+                    className={`group flex flex-col justify-between rounded-xl border p-5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                      isActive
+                        ? 'border-primary bg-orange-50/50 dark:bg-orange-950/20'
+                        : 'border-border bg-card hover:border-primary/50 hover:bg-secondary/40'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-semibold uppercase tracking-wider text-primary">
+                          {item.value}
+                        </span>
+                        <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                          {count} {lang === 'en' ? 'jobs' : 'وظيفة'}
+                        </span>
+                      </div>
+                      <h3 className="font-display text-base font-semibold text-foreground group-hover:text-primary">
+                        {lang === 'en' ? item.labelEn : item.labelAr}
+                      </h3>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {meta
+                          ? lang === 'en'
+                            ? meta.subtitleEn
+                            : meta.subtitleAr
+                          : lang === 'en'
+                            ? 'Browse active openings matching this experience tier.'
+                            : 'تصفح الوظائف النشطة المناسبة لهذا المستوى الوظيفي.'}
+                      </p>
+                    </div>
+
+                    <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground">
+                      <span>
+                        {meta
+                          ? lang === 'en'
+                            ? meta.yearsEn
+                            : meta.yearsAr
+                          : item.meta || (lang === 'en' ? 'Active tier' : 'مستوى نشط')}
+                      </span>
+                      <ArrowRight
+                        className="h-3.5 w-3.5 text-primary transition-transform group-hover:translate-x-0.5 rtl:rotate-180"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {discoveryTab === 'city' && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              {visibleCities.map((city) => {
+                const count = cityCounts.get(city.value) ?? 0;
+                const isActive = cityFilter === city.value;
+                return (
+                  <button
+                    key={city.id}
+                    type="button"
+                    onClick={() => {
+                      setCityFilter(city.value);
+                      scrollToBrowse();
+                    }}
+                    className={`group flex items-center justify-between gap-2 rounded-xl border p-4 text-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                      isActive
+                        ? 'border-primary bg-orange-50/50 dark:bg-orange-950/20'
+                        : 'border-border bg-card hover:border-primary/50 hover:bg-secondary/40'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground group-hover:text-primary">
+                        <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                        <span className="truncate">
+                          {lang === 'ar' ? city.labelAr : city.labelEn}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {lang === 'en' ? 'Egypt' : 'مصر'}
+                      </p>
+                    </div>
+                    <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* 5. Browse Jobs Section (Interactive Filtered Directory + Quick Preview & Auth Handoff) */}
@@ -1318,6 +1405,26 @@ export function PublicHomePage({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setSharingJob(job);
+                              }}
+                              title={
+                                lang === 'en'
+                                  ? 'Share job on social media'
+                                  : 'مشاركة الوظيفة عبر وسائل التواصل'
+                              }
+                              aria-label={
+                                lang === 'en'
+                                  ? `Share ${job.title} on social media`
+                                  : `مشاركة ${job.title}`
+                              }
+                              className="rounded-md border border-border bg-card p-1.5 text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                            >
+                              <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 void handleToggleSaveJob(job);
                               }}
                               aria-label={
@@ -1378,18 +1485,41 @@ export function PublicHomePage({
                             </span>
                           </div>
 
-                          {details.companyUrl && (
-                            <a
-                              href={details.companyUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+                          <div className="flex flex-wrap items-center gap-2">
+                            {details.companyUrl && (
+                              <a
+                                href={details.companyUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+                              >
+                                <span>{details.companyUrl.replace(/^https?:\/\//i, '')}</span>
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </a>
+                            )}
+                            <Button
+                              size="sm"
+                              variant={hasApplied ? 'secondary' : 'default'}
+                              className="min-h-9 whitespace-nowrap shrink-0"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedJobId(job.id);
+                                setQuickApplyJob(job);
+                              }}
                             >
-                              <span>{details.companyUrl.replace(/^https?:\/\//i, '')}</span>
-                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                            </a>
-                          )}
+                              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {hasApplied
+                                  ? lang === 'en'
+                                    ? 'Applied'
+                                    : 'تم التقديم'
+                                  : lang === 'en'
+                                    ? 'Quick Apply'
+                                    : 'تقديم سريع'}
+                              </span>
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -1450,11 +1580,19 @@ export function PublicHomePage({
                       <StatusMarker tone="verified">
                         {lang === 'en' ? 'PUBLISHED' : 'منشورة'}
                       </StatusMarker>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
                           {selectedJob.openings ?? 1}{' '}
                           {lang === 'en' ? 'openings' : 'شاغر'}
                         </span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setSharingJob(selectedJob)}
+                        >
+                          <Share2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                          <span>{lang === 'en' ? 'Share' : 'مشاركة'}</span>
+                        </Button>
                         <Button
                           size="sm"
                           variant={savedJobIds.has(selectedJob.id) ? 'secondary' : 'outline'}
@@ -1594,7 +1732,7 @@ export function PublicHomePage({
                       {!user || !user.emailVerified ? (
                         <>
                           <Button
-                            className="w-full"
+                            className="h-11 w-full"
                             onClick={() => onJumpToAuth('register')}
                           >
                             <UserCheck className="h-4 w-4" aria-hidden="true" />
@@ -1618,21 +1756,36 @@ export function PublicHomePage({
                           </Button>
                         </>
                       ) : (
-                        <Button
-                          className="w-full"
-                          onClick={() => onOpenJobWorkspace(selectedJob.id)}
-                        >
-                          <Briefcase className="h-4 w-4" aria-hidden="true" />
-                          <span>
-                            {appliedJobIds.has(selectedJob.id)
-                              ? lang === 'en'
-                                ? 'View Submitted Application'
-                                : 'عرض طلبك المقدم'
-                              : lang === 'en'
-                                ? 'Apply Now in Job Workspace'
-                                : 'تقدّم الآن عبر مساحة الوظائف'}
-                          </span>
-                        </Button>
+                        <>
+                          <Button
+                            className="h-11 w-full"
+                            variant={appliedJobIds.has(selectedJob.id) ? 'secondary' : 'default'}
+                            onClick={() => setQuickApplyJob(selectedJob)}
+                          >
+                            <Send className="h-4 w-4" aria-hidden="true" />
+                            <span>
+                              {appliedJobIds.has(selectedJob.id)
+                                ? lang === 'en'
+                                  ? 'Already Applied — View Status'
+                                  : 'تم التقديم — عرض الحالة'
+                                : lang === 'en'
+                                  ? '2-Tap Quick Apply'
+                                  : 'تقديم سريع بضغطتين'}
+                            </span>
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="w-full"
+                            onClick={() => onOpenJobWorkspace(selectedJob.id)}
+                          >
+                            <Briefcase className="h-4 w-4" aria-hidden="true" />
+                            <span>
+                              {lang === 'en'
+                                ? 'Open Full Job Workspace'
+                                : 'فتح مساحة الوظائف الكاملة'}
+                            </span>
+                          </Button>
+                        </>
                       )}
                     </div>
                   </CardContent>
@@ -1680,6 +1833,26 @@ export function PublicHomePage({
           );
         })()}
       </div>
+
+      <ShareJobDialog
+        lang={lang}
+        job={sharingJob}
+        onClose={() => setSharingJob(null)}
+        onPushToast={onPushToast}
+      />
+
+      <QuickApplyDrawer
+        lang={lang}
+        job={quickApplyJob}
+        alreadyApplied={quickApplyJob ? appliedJobIds.has(quickApplyJob.id) : false}
+        onClose={() => setQuickApplyJob(null)}
+        onApplicationSubmitted={(created) =>
+          setAppliedJobIds((prev) => new Set([...prev, created.jobId]))
+        }
+        onJumpToAuth={onJumpToAuth}
+        onOpenCareerHub={onOpenCareerHub}
+        onPushToast={onPushToast}
+      />
     </div>
   );
 }

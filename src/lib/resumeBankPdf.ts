@@ -102,16 +102,27 @@ export async function extractReadableTextFromPdfBytes(bytes: Uint8Array): Promis
     for (let p = 1; p <= maxPages; p += 1) {
       const page = await docProxy.getPage(p);
       const content = await page.getTextContent();
-      const pageText = (content.items || [])
-        .map((item) => ('str' in item && typeof item.str === 'string' ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const lines: string[] = [];
+      let currentLine = '';
+      for (const item of content.items || []) {
+        const str = 'str' in item && typeof item.str === 'string' ? item.str : '';
+        if (str) {
+          currentLine = currentLine ? `${currentLine} ${str}` : str;
+        }
+        if ('hasEOL' in item && item.hasEOL) {
+          const cleanedLine = currentLine.replace(/[ \t]+/g, ' ').trim();
+          if (cleanedLine) lines.push(cleanedLine);
+          currentLine = '';
+        }
+      }
+      const trailingLine = currentLine.replace(/[ \t]+/g, ' ').trim();
+      if (trailingLine) lines.push(trailingLine);
+      const pageText = lines.join('\n').trim();
       if (pageText) pages.push(pageText);
     }
     await docProxy.cleanup().catch(() => undefined);
     await loadingTask.destroy().catch(() => undefined);
-    return pages.join('\n').trim().slice(0, 24000);
+    return pages.join('\n\n').trim().slice(0, 24000);
   } catch {
     return '';
   }

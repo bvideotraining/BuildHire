@@ -909,7 +909,7 @@ export function ResumeBankSpreadsheet({
           </Button>
         </div>
       ) : (
-        <div className="max-h-[560px] overflow-auto">
+        <div className="overflow-x-auto">
           <table className="w-max min-w-full border-collapse text-xs">
             <thead className="sticky top-0 z-20 bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200">
               {/* Row 1: Grouped Header */}

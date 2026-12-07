@@ -58,6 +58,9 @@ import {
   findDuplicateEmployerUpload,
   findDuplicateExtractionCandidate,
   mergePrefillIntoEmployerIntakeForm,
+  selectResumesForCountExtraction,
+  type BatchExtractScope,
+  type CvDetectedLanguage,
   type DuplicateEmployerUploadMatch,
   type DuplicateExtractionMatch,
 } from '../../lib/resumeBankWorkflow';
@@ -124,6 +127,151 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function BatchExtractCountBar({
+  lang,
+  totalVisible,
+  unextractedCount,
+  scope,
+  onScopeChange,
+  countValue,
+  onCountChange,
+  eligibleCount,
+  effectiveExtractCount,
+  disabled,
+  isRunningHere,
+  batchDoneCount,
+  batchTotalCount,
+  onExtractCount,
+  inputId,
+  scopeId,
+}: {
+  lang: Lang;
+  totalVisible: number;
+  unextractedCount: number;
+  scope: BatchExtractScope;
+  onScopeChange: (scope: BatchExtractScope) => void;
+  countValue: string;
+  onCountChange: (value: string) => void;
+  eligibleCount: number;
+  effectiveExtractCount: number;
+  disabled: boolean;
+  isRunningHere: boolean;
+  batchDoneCount: number;
+  batchTotalCount: number;
+  onExtractCount: () => void;
+  inputId: string;
+  scopeId: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-secondary/20 px-5 py-2.5">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+        <span className="font-medium text-foreground">
+          {lang === 'en' ? 'Extract Uploaded Resumes' : 'استخراج عدد من السير المرفوعة'}
+        </span>
+        <span className="font-mono text-[11px] tabular-nums">
+          · {lang === 'en' ? `${unextractedCount} unextracted` : `${unextractedCount} غير مستخرج`}
+          {' / '}
+          {lang === 'en' ? `${totalVisible} matching` : `${totalVisible} مطابق`}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="w-44">
+          <Select
+            id={scopeId}
+            inputSize="sm"
+            value={scope}
+            disabled={disabled}
+            onChange={(e) => onScopeChange(e.target.value as BatchExtractScope)}
+            aria-label={lang === 'en' ? 'Batch extract resume scope' : 'نطاق السير المراد استخراجها'}
+          >
+            <option value="UNEXTRACTED">
+              {lang === 'en'
+                ? `Unextracted only (${unextractedCount})`
+                : `غير المستخرجة فقط (${unextractedCount})`}
+            </option>
+            <option value="ALL">
+              {lang === 'en'
+                ? `All matching (${totalVisible})`
+                : `كل المطابق (${totalVisible})`}
+            </option>
+          </Select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor={inputId}
+            className="text-[11px] font-medium text-muted-foreground whitespace-nowrap"
+          >
+            {lang === 'en' ? 'Count:' : 'العدد:'}
+          </label>
+          <Input
+            id={inputId}
+            inputSize="sm"
+            type="number"
+            min={1}
+            max={Math.max(1, eligibleCount)}
+            value={countValue}
+            disabled={disabled}
+            onChange={(e) => onCountChange(e.target.value)}
+            className="w-20 font-mono tabular-nums"
+          />
+        </div>
+
+        <div className="flex items-center gap-1">
+          {[5, 10, 25].map((preset) => (
+            <Button
+              key={preset}
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || eligibleCount === 0}
+              onClick={() => onCountChange(String(Math.min(preset, Math.max(1, eligibleCount))))}
+              className="px-2 font-mono text-[11px] tabular-nums"
+            >
+              {preset}
+            </Button>
+          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || eligibleCount === 0}
+            onClick={() => onCountChange(String(eligibleCount))}
+            className="px-2.5 text-[11px] whitespace-nowrap shrink-0 tabular-nums"
+          >
+            {lang === 'en' ? `All (${eligibleCount})` : `الكل (${eligibleCount})`}
+          </Button>
+        </div>
+
+        <Button
+          type="button"
+          size="sm"
+          disabled={disabled || effectiveExtractCount === 0}
+          onClick={onExtractCount}
+          className="whitespace-nowrap shrink-0"
+        >
+          {isRunningHere ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span className="tabular-nums">
+            {isRunningHere
+              ? lang === 'en'
+                ? `Extracting ${batchDoneCount}/${batchTotalCount}...`
+                : `جاري الاستخراج ${batchDoneCount}/${batchTotalCount}...`
+              : lang === 'en'
+                ? `Extract ${effectiveExtractCount} ${effectiveExtractCount === 1 ? 'Resume' : 'Resumes'}`
+                : `استخراج ${effectiveExtractCount} سيرة`}
+          </span>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function ResumeBankInner({
   lang,
   onPushToast,
@@ -160,11 +308,17 @@ function ResumeBankInner({
 
   const [prefillingCv, setPrefillingCv] = useState(false);
   const [pendingPrefillFile, setPendingPrefillFile] = useState<File | null>(null);
+  const [intakePrefilledByCv, setIntakePrefilledByCv] = useState(false);
+  const [prefillDetectedLanguage, setPrefillDetectedLanguage] = useState<CvDetectedLanguage | null>(
+    null
+  );
+  const [prefillWarning, setPrefillWarning] = useState<string | null>(null);
   const [pendingDuplicateUpload, setPendingDuplicateUpload] = useState<{
     file: File;
     sanitizedIntake: SanitizedEmployerManualIntake;
-    match: DuplicateEmployerUploadMatch;
+    match: DuplicateEmployerUploadMatch<EmployerResumeDoc>;
   } | null>(null);
+  const [highlightedEmployerId, setHighlightedEmployerId] = useState<string | null>(null);
 
   const [viewerItem, setViewerItem] = useState<ResumeBankDocumentItem | null>(null);
   const [editingEmployerId, setEditingEmployerId] = useState<string | null>(null);
@@ -172,12 +326,24 @@ function ResumeBankInner({
   const [extractingId, setExtractingId] = useState<string | null>(null);
   const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [seekerExtractScope, setSeekerExtractScope] = useState<BatchExtractScope>('UNEXTRACTED');
+  const [seekerExtractCount, setSeekerExtractCount] = useState('10');
+  const [employerExtractScope, setEmployerExtractScope] = useState<BatchExtractScope>('UNEXTRACTED');
+  const [employerExtractCount, setEmployerExtractCount] = useState('10');
   const [pendingDuplicateExtract, setPendingDuplicateExtract] = useState<{
     item: ResumeBankDocumentItem;
     match: DuplicateExtractionMatch;
   } | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deletingEmployerId, setDeletingEmployerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!highlightedEmployerId) return;
+    const timer = window.setTimeout(() => {
+      setHighlightedEmployerId((curr) => (curr === highlightedEmployerId ? null : curr));
+    }, 7000);
+    return () => window.clearTimeout(timer);
+  }, [highlightedEmployerId]);
 
   useEffect(() => {
     let active = true;
@@ -312,6 +478,27 @@ function ResumeBankInner({
     [employerResumes, employerFilter]
   );
 
+  const seekerBatchSelection = useMemo(
+    () =>
+      selectResumesForCountExtraction(filteredSeekerResumes, extractedSourceIdSet, {
+        count: Number(seekerExtractCount) || 0,
+        scope: seekerExtractScope,
+      }),
+    [filteredSeekerResumes, extractedSourceIdSet, seekerExtractCount, seekerExtractScope]
+  );
+
+  const employerBatchSelection = useMemo(
+    () =>
+      selectResumesForCountExtraction(filteredEmployerResumes, extractedSourceIdSet, {
+        count: Number(employerExtractCount) || 0,
+        scope: employerExtractScope,
+      }),
+    [filteredEmployerResumes, extractedSourceIdSet, employerExtractCount, employerExtractScope]
+  );
+
+  const activeBatchSection = batchQueue[0]?.section ?? null;
+  const batchDoneCount = batchQueue.filter((q) => q.status === 'done').length;
+
   const resolvedViewerItem = useMemo<ResumeBankDocumentItem | null>(() => {
     if (!viewerItem) return null;
     if (viewerItem.kind === 'EMPLOYER') {
@@ -405,28 +592,60 @@ function ResumeBankInner({
       return;
     }
 
+    const replacingPreviousCv = Boolean(pendingPrefillFile || intakePrefilledByCv);
     setPendingPrefillFile(file);
+    setPendingDuplicateUpload(null);
+    setPrefillDetectedLanguage(null);
+    setPrefillWarning(null);
+    setIntakeAttempted(false);
+    if (replacingPreviousCv) {
+      setIntakeForm((prev) => createInitialEmployerIntakeForm(prev.companyName));
+      setIntakePrefilledByCv(false);
+    }
     setPrefillingCv(true);
     try {
-      const { intake } = await prefillEmployerIntakeViaApi(file);
-      setIntakeForm((prev) => mergePrefillIntoEmployerIntakeForm(prev, intake));
+      const { intake, detectedLanguage } = await prefillEmployerIntakeViaApi(file);
+      setIntakeForm((prev) =>
+        mergePrefillIntoEmployerIntakeForm(prev, intake, {
+          overwriteExisting: replacingPreviousCv,
+        })
+      );
+      setPrefillDetectedLanguage(detectedLanguage);
+      setIntakePrefilledByCv(true);
+      setPrefillWarning(null);
       setIntakeAttempted(false);
+      const isArabicOrMixed =
+        detectedLanguage === 'ARABIC' || detectedLanguage === 'MIXED';
       onPushToast({
         tone: 'success',
-        title: lang === 'en' ? 'Intake auto-filled from CV' : 'تمت تعبئة الحقول من السيرة الذاتية',
+        title: isArabicOrMixed
+          ? lang === 'en'
+            ? 'Arabic CV translated & auto-filled in English'
+            : 'تمت ترجمة السيرة العربية وتعبئة الحقول بالإنجليزية'
+          : detectedLanguage === 'ENGLISH'
+            ? lang === 'en'
+              ? 'English CV detected & auto-filled'
+              : 'تم اكتشاف سيرة إنجليزية وتعبئة الحقول'
+            : lang === 'en'
+              ? 'Intake auto-filled from CV'
+              : 'تمت تعبئة الحقول من السيرة الذاتية',
         message:
           lang === 'en'
-            ? `Review highlighted fields and click "Upload ${file.name}" below.`
-            : `راجع الحقول ثم اضغط على زر رفع ${file.name} أدناه.`,
+            ? `Review highlighted English fields and click "Upload ${file.name}" below.`
+            : `راجع الحقول بالإنجليزية ثم اضغط على زر رفع ${file.name} أدناه.`,
       });
     } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Could not extract readable candidate fields from this file.'
+            : 'تعذر استخراج بيانات المرشح من هذا الملف.';
+      setPrefillWarning(errMsg);
       onPushToast({
         tone: 'warning',
         title: lang === 'en' ? 'Auto-fill partial / unavailable' : 'تعذر الملء التلقائي',
-        message:
-          err instanceof Error
-            ? `${err.message} (${file.name} is still queued for 1-click upload below.)`
-            : `${file.name} is queued for upload after manual entry.`,
+        message: `${errMsg} (${file.name} is still queued for upload below.)`,
       });
     } finally {
       setPrefillingCv(false);
@@ -436,6 +655,19 @@ function ResumeBankInner({
     }
   };
 
+  const focusEmployerUploadRow = (resumeId: string, clearFilters = true) => {
+    if (clearFilters && hasActiveEmployerFilters) {
+      setEmployerFilter(createInitialEmployerFilterState());
+    }
+    setHighlightedEmployerId(resumeId);
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        const el = document.getElementById(`rb-employer-row-${resumeId}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    });
+  };
+
   const commitEmployerUpload = async (
     file: File,
     sanitizedIntake: SanitizedEmployerManualIntake
@@ -443,16 +675,29 @@ function ResumeBankInner({
     if (!user?.uid) return;
     setUploadingFiles(true);
     try {
-      await uploadEmployerManualResume({
+      const savedDoc = await uploadEmployerManualResume({
         file,
         uploadedByUid: user.uid,
         uploadedByName: userDoc?.displayName || user.displayName || user.email || 'Verified Employer',
         intake: sanitizedIntake,
       });
+      setEmployerResumes((prev) =>
+        prev.some((r) => r.id === savedDoc.id) ? prev : [savedDoc, ...prev]
+      );
+      const hiddenByActiveFilter =
+        hasActiveEmployerFilters &&
+        filterEmployerManualResumes([savedDoc], employerFilter).length === 0;
+      if (hiddenByActiveFilter) {
+        setEmployerFilter(createInitialEmployerFilterState());
+      }
       setIntakeForm((prev) => createInitialEmployerIntakeForm(prev.companyName));
       setIntakeAttempted(false);
       setPendingPrefillFile(null);
+      setIntakePrefilledByCv(false);
+      setPrefillDetectedLanguage(null);
+      setPrefillWarning(null);
       setPendingDuplicateUpload(null);
+      focusEmployerUploadRow(savedDoc.id, false);
       onPushToast({
         tone: 'success',
         title:
@@ -461,8 +706,8 @@ function ResumeBankInner({
             : `تم رفع السيرة الذاتية لـ ${sanitizedIntake.candidateNameHint}`,
         message:
           lang === 'en'
-            ? `${sanitizedIntake.jobTitle} · ${sanitizedIntake.city} (${sanitizedIntake.area}) · Stored in Employer Resume Bank.`
-            : `${sanitizedIntake.jobTitle} · ${sanitizedIntake.city} (${sanitizedIntake.area}) · تم الحفظ في بنك السير.`,
+            ? `${sanitizedIntake.jobTitle} · ${sanitizedIntake.city} (${sanitizedIntake.area}) · Added at top of Uploaded Files.`
+            : `${sanitizedIntake.jobTitle} · ${sanitizedIntake.city} (${sanitizedIntake.area}) · تم الحفظ وإظهاره في أعلى الملفات المرفوعة.`,
       });
     } catch (err) {
       onPushToast({
@@ -556,10 +801,36 @@ function ResumeBankInner({
         actorUid: user.uid,
         syncExtractedRow: linkedRow,
       });
+      const updatedPreview: EmployerResumeDoc = {
+        ...match.existing,
+        candidateNameHint: sanitizedIntake.candidateNameHint,
+        companyName: sanitizedIntake.companyName,
+        notes: sanitizedIntake.notes,
+        jobTitle: sanitizedIntake.jobTitle,
+        dateOfBirth: sanitizedIntake.dateOfBirth,
+        age: sanitizedIntake.age,
+        ageYears: sanitizedIntake.ageYears,
+        area: sanitizedIntake.area,
+        city: sanitizedIntake.city,
+        educationMajor: sanitizedIntake.educationMajor,
+        experiences: sanitizedIntake.experiences,
+        englishLevel: sanitizedIntake.englishLevel,
+        softwareSkills: sanitizedIntake.softwareSkills,
+      };
+      const hiddenByActiveFilter =
+        hasActiveEmployerFilters &&
+        filterEmployerManualResumes([updatedPreview], employerFilter).length === 0;
+      if (hiddenByActiveFilter) {
+        setEmployerFilter(createInitialEmployerFilterState());
+      }
       setPendingDuplicateUpload(null);
       setPendingPrefillFile(null);
+      setIntakePrefilledByCv(false);
+      setPrefillDetectedLanguage(null);
+      setPrefillWarning(null);
       setIntakeForm((prev) => createInitialEmployerIntakeForm(prev.companyName));
       setIntakeAttempted(false);
+      focusEmployerUploadRow(match.existing.id, false);
       onPushToast({
         tone: 'success',
         title:
@@ -1152,7 +1423,7 @@ function ResumeBankInner({
               {selectedSeekerIds.size > 0 && (
                 <Button
                   size="sm"
-                  disabled={Boolean(extractingId)}
+                  disabled={Boolean(extractingId) || batchRunning}
                   onClick={() =>
                     void handleBatchExtract(
                       'SEEKER_RESUMES',
@@ -1170,6 +1441,29 @@ function ResumeBankInner({
               )}
             </div>
           </div>
+
+          {!loadingSeekers && filteredSeekerResumes.length > 0 && (
+            <BatchExtractCountBar
+              lang={lang}
+              totalVisible={filteredSeekerResumes.length}
+              unextractedCount={seekerBatchSelection.unextractedCount}
+              scope={seekerExtractScope}
+              onScopeChange={setSeekerExtractScope}
+              countValue={seekerExtractCount}
+              onCountChange={setSeekerExtractCount}
+              eligibleCount={seekerBatchSelection.eligibleItems.length}
+              effectiveExtractCount={seekerBatchSelection.selectedItems.length}
+              disabled={Boolean(extractingId) || batchRunning}
+              isRunningHere={batchRunning && activeBatchSection === 'SEEKER_RESUMES'}
+              batchDoneCount={batchDoneCount}
+              batchTotalCount={batchQueue.length}
+              onExtractCount={() =>
+                void handleBatchExtract('SEEKER_RESUMES', seekerBatchSelection.selectedItems)
+              }
+              inputId="rb-seeker-extract-count"
+              scopeId="rb-seeker-extract-scope"
+            />
+          )}
 
           {loadingSeekers ? (
             <div className="space-y-3 p-5">
@@ -1288,7 +1582,7 @@ function ResumeBankInner({
                             </Button>
                             <Button
                               size="sm"
-                              disabled={Boolean(extractingId)}
+                              disabled={Boolean(extractingId) || batchRunning}
                               onClick={() => void handleExtractSingle(item)}
                             >
                               {isExtractingRow ? (
@@ -1354,7 +1648,7 @@ function ResumeBankInner({
               {selectedEmployerIds.size > 0 && (
                 <Button
                   size="sm"
-                  disabled={Boolean(extractingId)}
+                  disabled={Boolean(extractingId) || batchRunning}
                   onClick={() =>
                     void handleBatchExtract(
                       'EMPLOYER_UPLOADS',
@@ -1388,12 +1682,28 @@ function ResumeBankInner({
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {pendingPrefillFile
-                    ? lang === 'en'
-                      ? `Loaded "${pendingPrefillFile.name}". Review the fields below and click "Upload ${pendingPrefillFile.name}" in Step 2.`
-                      : `تم تحميل "${pendingPrefillFile.name}". راجع الحقول أدناه ثم اضغط على زر الرفع في الخطوة 2.`
+                    ? prefillWarning
+                      ? lang === 'en'
+                        ? `Queued "${pendingPrefillFile.name}", but auto-fill could not read candidate fields (${prefillWarning}). Complete the required fields manually below, then click Upload.`
+                        : `تم تجهيز "${pendingPrefillFile.name}" لكن تعذر استخراج البيانات تلقائياً (${prefillWarning}). يرجى إكمال الحقول يدوياً ثم الرفع.`
+                      : lang === 'en'
+                        ? `Loaded "${pendingPrefillFile.name}"${
+                            prefillDetectedLanguage === 'ARABIC' || prefillDetectedLanguage === 'MIXED'
+                              ? ' (Arabic CV detected — translated & filled in English)'
+                              : prefillDetectedLanguage === 'ENGLISH'
+                                ? ' (English CV detected)'
+                                : ''
+                          }. Review the fields below and click "Upload ${pendingPrefillFile.name}" in Step 2.`
+                        : `تم تحميل "${pendingPrefillFile.name}"${
+                            prefillDetectedLanguage === 'ARABIC' || prefillDetectedLanguage === 'MIXED'
+                              ? ' (سيرة عربية — تمت الترجمة والتعبئة بالإنجليزية)'
+                              : prefillDetectedLanguage === 'ENGLISH'
+                                ? ' (سيرة إنجليزية)'
+                                : ''
+                          }. راجع الحقول أدناه ثم اضغط على زر الرفع في الخطوة 2.`
                     : lang === 'en'
-                      ? 'Pick a PDF, DOCX, or TXT resume once to pre-fill empty intake fields automatically — no double typing.'
-                      : 'اختر ملف PDF أو DOCX أو TXT مرة واحدة لتعبئة البيانات تلقائياً وتقليل الإدخال اليدوي.'}
+                      ? 'Pick a PDF, DOCX, or TXT resume once to detect language (Arabic CVs are auto-translated to English) and pre-fill intake fields.'
+                      : 'اختر ملف PDF أو DOCX أو TXT مرة واحدة لفحص اللغة (تُترجم السير العربية تلقائياً للإنجليزية) وتعبئة البيانات.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1412,7 +1722,17 @@ function ResumeBankInner({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    onClick={() => setPendingPrefillFile(null)}
+                    onClick={() => {
+                      setPendingPrefillFile(null);
+                      setPendingDuplicateUpload(null);
+                      setPrefillDetectedLanguage(null);
+                      setPrefillWarning(null);
+                      setIntakeAttempted(false);
+                      if (intakePrefilledByCv) {
+                        setIntakeForm((prev) => createInitialEmployerIntakeForm(prev.companyName));
+                        setIntakePrefilledByCv(false);
+                      }
+                    }}
                   >
                     <span>{lang === 'en' ? 'Clear File' : 'إلغاء الملف'}</span>
                   </Button>
@@ -1870,57 +2190,107 @@ function ResumeBankInner({
             </div>
 
             {/* Duplicate Candidate Warning Before Upload */}
-            {pendingDuplicateUpload && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                  <div className="space-y-0.5">
-                    <p className="font-semibold text-foreground">
-                      {lang === 'en'
-                        ? 'Possible Duplicate CV in Employer Bank'
-                        : 'احتمال تكرار السيرة الذاتية'}
-                    </p>
-                    <p className="text-muted-foreground">
-                      {lang === 'en'
-                        ? `Matched "${pendingDuplicateUpload.match.existing.candidateNameHint || pendingDuplicateUpload.match.existing.fileName}" (${pendingDuplicateUpload.match.matchReason}). Update existing metadata or keep as separate upload?`
-                        : `تطابق مع "${pendingDuplicateUpload.match.existing.candidateNameHint || pendingDuplicateUpload.match.existing.fileName}". هل تريد تحديث البيانات الحالية أم الرفع كملف منفصل؟`}
-                    </p>
+            {pendingDuplicateUpload && (() => {
+              const existing = pendingDuplicateUpload.match.existing;
+              const matchReason = pendingDuplicateUpload.match.matchReason;
+              const reasonLabel =
+                matchReason === 'SHA256'
+                  ? lang === 'en'
+                    ? 'Identical file content (SHA-256)'
+                    : 'نفس محتوى الملف (SHA-256)'
+                  : matchReason === 'NAME'
+                    ? lang === 'en'
+                      ? 'Same candidate name'
+                      : 'نفس اسم المرشح'
+                    : lang === 'en'
+                      ? 'Same filename'
+                      : 'نفس اسم الملف';
+              const visibleIndex = filteredEmployerResumes.findIndex((r) => r.id === existing.id);
+              const isHiddenByFilter = hasActiveEmployerFilters && visibleIndex === -1;
+
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <p className="font-semibold text-foreground">
+                        {lang === 'en'
+                          ? `Possible Duplicate CV in Employer Bank · ${reasonLabel}`
+                          : `احتمال تكرار السيرة الذاتية · ${reasonLabel}`}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {lang === 'en'
+                          ? `Matched existing record: "${existing.candidateNameHint || existing.fileName}" · Stored file: "${existing.fileName}"${existing.uploadedByName ? ` · Uploaded by ${existing.uploadedByName}` : ''}.`
+                          : `تطابق مع السجل الحالي: "${existing.candidateNameHint || existing.fileName}" · الملف المحفوظ: "${existing.fileName}"${existing.uploadedByName ? ` · بواسطة ${existing.uploadedByName}` : ''}.`}
+                      </p>
+                      <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                        {isHiddenByFilter
+                          ? lang === 'en'
+                            ? 'Note: This existing file is currently hidden by your active filters below — click "Locate in Uploaded Files" to reveal it.'
+                            : 'ملاحظة: هذا الملف مخفي حالياً بسبب الفلاتر النشطة أدناه — اضغط "عرض موقعه في القائمة" لإظهاره.'
+                          : visibleIndex >= 0
+                            ? lang === 'en'
+                              ? `Currently listed at Row #${visibleIndex + 1} of ${filteredEmployerResumes.length} in Uploaded Files below.`
+                              : `موجود حالياً في الصف #${visibleIndex + 1} من ${filteredEmployerResumes.length} في قائمة الملفات المرفوعة أدناه.`
+                            : lang === 'en'
+                              ? 'Update its metadata, inspect it below, or choose "Upload as Separate Copy" to keep both.'
+                              : 'يمكنك تحديث بياناته أو معاينته أو اختيار "رفع كنسخة منفصلة".'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => focusEmployerUploadRow(existing.id, true)}
+                    >
+                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'en' ? 'Locate in Uploaded Files' : 'عرض موقعه في القائمة'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setViewerItem({ kind: 'EMPLOYER', resume: existing })}
+                    >
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'en' ? 'View Existing CV' : 'معاينة الملف الحالي'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={uploadingFiles}
+                      onClick={() => void handleResolveDuplicateUploadUpdate()}
+                    >
+                      <span>{lang === 'en' ? 'Update Existing Metadata' : 'تحديث البيانات الحالية'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={uploadingFiles}
+                      onClick={() =>
+                        void commitEmployerUpload(
+                          pendingDuplicateUpload.file,
+                          pendingDuplicateUpload.sanitizedIntake
+                        )
+                      }
+                    >
+                      <span>{lang === 'en' ? 'Upload as Separate Copy' : 'رفع كنسخة منفصلة'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setPendingDuplicateUpload(null)}
+                    >
+                      <span>{lang === 'en' ? 'Cancel' : 'إلغاء'}</span>
+                    </Button>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={uploadingFiles}
-                    onClick={() => void handleResolveDuplicateUploadUpdate()}
-                  >
-                    <span>{lang === 'en' ? 'Update Existing Metadata' : 'تحديث البيانات الحالية'}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={uploadingFiles}
-                    onClick={() =>
-                      void commitEmployerUpload(
-                        pendingDuplicateUpload.file,
-                        pendingDuplicateUpload.sanitizedIntake
-                      )
-                    }
-                  >
-                    <span>{lang === 'en' ? 'Upload as Separate Copy' : 'رفع كنسخة منفصلة'}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setPendingDuplicateUpload(null)}
-                  >
-                    <span>{lang === 'en' ? 'Cancel' : 'إلغاء'}</span>
-                  </Button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Step 2: CV File Dropzone (Gated on Valid Intake) */}
             <div
@@ -2234,6 +2604,29 @@ function ResumeBankInner({
             </div>
           )}
 
+          {!loadingEmployers && filteredEmployerResumes.length > 0 && (
+            <BatchExtractCountBar
+              lang={lang}
+              totalVisible={filteredEmployerResumes.length}
+              unextractedCount={employerBatchSelection.unextractedCount}
+              scope={employerExtractScope}
+              onScopeChange={setEmployerExtractScope}
+              countValue={employerExtractCount}
+              onCountChange={setEmployerExtractCount}
+              eligibleCount={employerBatchSelection.eligibleItems.length}
+              effectiveExtractCount={employerBatchSelection.selectedItems.length}
+              disabled={Boolean(extractingId) || batchRunning}
+              isRunningHere={batchRunning && activeBatchSection === 'EMPLOYER_UPLOADS'}
+              batchDoneCount={batchDoneCount}
+              batchTotalCount={batchQueue.length}
+              onExtractCount={() =>
+                void handleBatchExtract('EMPLOYER_UPLOADS', employerBatchSelection.selectedItems)
+              }
+              inputId="rb-employer-extract-count"
+              scopeId="rb-employer-extract-scope"
+            />
+          )}
+
           {loadingEmployers ? (
             <div className="space-y-3 p-5">
               <Skeleton className="h-12 w-full" />
@@ -2319,9 +2712,19 @@ function ResumeBankInner({
                             .join(' · ')
                         : null;
 
+                    const isHighlightedRow = highlightedEmployerId === docItem.id;
                     return (
                       <Fragment key={docItem.id}>
-                        <tr className={isEditingRow ? 'bg-secondary/30' : 'hover:bg-secondary/20'}>
+                        <tr
+                          id={`rb-employer-row-${docItem.id}`}
+                          className={
+                            isHighlightedRow
+                              ? 'bg-primary/10 ring-1 ring-inset ring-primary/40 transition-colors'
+                              : isEditingRow
+                                ? 'bg-secondary/30'
+                                : 'hover:bg-secondary/20'
+                          }
+                        >
                           <td className="px-4 py-3 text-center align-middle">
                             <Checkbox
                               checked={selectedEmployerIds.has(docItem.id)}
@@ -2434,7 +2837,7 @@ function ResumeBankInner({
                               </Button>
                               <Button
                                 size="sm"
-                                disabled={Boolean(extractingId)}
+                                disabled={Boolean(extractingId) || batchRunning}
                                 onClick={() => void handleExtractSingle(item)}
                               >
                                 {isExtractingRow ? (

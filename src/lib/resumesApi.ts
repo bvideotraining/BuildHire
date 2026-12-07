@@ -43,6 +43,17 @@ import {
   type StructuredExperienceEntry,
 } from './resumeProfileBuilder';
 import {
+  extractReadableTextFromDocxBytes,
+  extractReadableTextFromPdfBytes,
+} from './resumeBankPdf';
+import {
+  detectCvTextLanguage,
+  hasPrefillIntakeContent,
+  normalizeDetectedCvLanguage,
+  sanitizeExtractedPrefillPayload,
+  type CvDetectedLanguage,
+} from './resumeBankWorkflow';
+import {
   normalizeExtractedResumeForExcel,
   type ExcelExtractionProvider,
   type ExcelExtractionProviderPreference,
@@ -584,6 +595,7 @@ export async function screenCandidateViaApi(params: {
 }
 
 export interface EmployerIntakePrefillResult {
+  detectedLanguage?: CvDetectedLanguage;
   candidateName?: string;
   jobTitle?: string;
   dateOfBirth?: string;
@@ -598,9 +610,33 @@ export interface EmployerIntakePrefillResult {
 
 export async function prefillEmployerIntakeViaApi(
   file: File
-): Promise<{ intake: EmployerIntakePrefillResult; model: string }> {
+): Promise<{
+  intake: EmployerIntakePrefillResult;
+  detectedLanguage: CvDetectedLanguage;
+  model: string;
+}> {
   const idToken = await getVerifiedIdToken();
-  const fileBase64 = await readFileAsBase64(file);
+  const [fileBase64, fallbackResumeText] = await Promise.all([
+    readFileAsBase64(file),
+    (async () => {
+      try {
+        const lowerName = file.name.toLowerCase();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (lowerName.endsWith('.pdf') || file.type.toLowerCase().includes('pdf')) {
+          return await extractReadableTextFromPdfBytes(bytes);
+        }
+        if (lowerName.endsWith('.docx')) {
+          return await extractReadableTextFromDocxBytes(bytes);
+        }
+        if (lowerName.endsWith('.txt')) {
+          return new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim().slice(0, 24000);
+        }
+        return '';
+      } catch {
+        return '';
+      }
+    })(),
+  ]);
 
   const response = await fetch('/api/resumes/prefill-intake', {
     method: 'POST',
@@ -612,12 +648,14 @@ export async function prefillEmployerIntakeViaApi(
       fileName: file.name,
       mimeType: file.type || 'application/octet-stream',
       fileBase64,
+      fallbackResumeText,
     }),
   });
 
   const payload = (await response.json().catch(() => ({}))) as {
     error?: string;
     intake?: EmployerIntakePrefillResult;
+    detectedLanguage?: string;
     model?: string;
   };
 
@@ -625,8 +663,22 @@ export async function prefillEmployerIntakeViaApi(
     throw new Error(payload.error || `CV auto-fill failed (${response.status}).`);
   }
 
+  const sanitizedIntake = sanitizeExtractedPrefillPayload(payload.intake ?? {});
+  if (!hasPrefillIntakeContent(sanitizedIntake)) {
+    throw new Error(
+      `No readable candidate fields could be extracted from "${file.name}".`
+    );
+  }
+
+  const textFallbackLang = fallbackResumeText ? detectCvTextLanguage(fallbackResumeText) : undefined;
+  const detectedLanguage = normalizeDetectedCvLanguage(
+    payload.detectedLanguage || sanitizedIntake.detectedLanguage || textFallbackLang,
+    fallbackResumeText
+  );
+
   return {
-    intake: payload.intake ?? {},
+    intake: sanitizedIntake,
+    detectedLanguage,
     model: payload.model || 'gemini-4-hydrogen',
   };
 }

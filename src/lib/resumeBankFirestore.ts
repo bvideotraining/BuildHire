@@ -50,6 +50,7 @@ import {
 } from './resumeBankIntake';
 import type { ResumeVersionDoc } from './resumesApi';
 import type { ExcelExtractionProviderPreference } from './resumeExcelExport';
+import { resolveSnapshotSortMillis } from './resumeBankWorkflow';
 
 export interface EmployerResumeDoc {
   id: string;
@@ -107,9 +108,21 @@ export function subscribeAllSeekerResumes(
   return onSnapshot(
     collection(db, path),
     (snap) => {
-      const list = snap.docs.map((d) => ({ ...(d.data() as ResumeVersionDoc), id: d.id }));
-      list.sort((a, b) => toTimestampMillis(b.updatedAt) - toTimestampMillis(a.updatedAt));
-      onData(list);
+      const snapNow = Date.now();
+      const list = snap.docs.map((d) => {
+        const data = d.data() as ResumeVersionDoc;
+        return {
+          row: { ...data, id: d.id },
+          sortMs: resolveSnapshotSortMillis(
+            toTimestampMillis(data.updatedAt),
+            toTimestampMillis(data.createdAt),
+            d.metadata.hasPendingWrites,
+            snapNow
+          ),
+        };
+      });
+      list.sort((a, b) => b.sortMs - a.sortMs);
+      onData(list.map((entry) => entry.row));
     },
     (err) => {
       if (onError) {
@@ -127,9 +140,21 @@ export function subscribeEmployerBankResumes(
   return onSnapshot(
     collection(db, path),
     (snap) => {
-      const list = snap.docs.map((d) => ({ ...(d.data() as EmployerResumeDoc), id: d.id }));
-      list.sort((a, b) => toTimestampMillis(b.updatedAt) - toTimestampMillis(a.updatedAt));
-      onData(list);
+      const snapNow = Date.now();
+      const list = snap.docs.map((d) => {
+        const data = d.data() as EmployerResumeDoc;
+        return {
+          row: { ...data, id: d.id },
+          sortMs: resolveSnapshotSortMillis(
+            toTimestampMillis(data.updatedAt),
+            toTimestampMillis(data.createdAt),
+            d.metadata.hasPendingWrites,
+            snapNow
+          ),
+        };
+      });
+      list.sort((a, b) => b.sortMs - a.sortMs);
+      onData(list.map((entry) => entry.row));
     },
     (err) => {
       if (onError) {
@@ -141,12 +166,14 @@ export function subscribeEmployerBankResumes(
 
 function mapExtractionDocSnapshot(
   docId: string,
-  data: ResumeBankExtractionFirestoreDoc
+  data: ResumeBankExtractionFirestoreDoc,
+  hasPendingWrites = false,
+  snapNow = Date.now()
 ): { row: ResumeBankExtractionRow; sortMs: number } {
   const createdMs = toTimestampMillis(data.createdAt);
   const updatedMs = toTimestampMillis(data.updatedAt);
   return {
-    sortMs: updatedMs || createdMs,
+    sortMs: resolveSnapshotSortMillis(updatedMs, createdMs, hasPendingWrites, snapNow),
     row: {
       id: docId,
       sourceSection: data.sourceSection,
@@ -188,8 +215,14 @@ export async function fetchResumeBankExtractions(): Promise<ResumeBankExtraction
   const path = 'resumeBankExtractions';
   try {
     const snap = await getDocs(collection(db, path));
+    const snapNow = Date.now();
     const list = snap.docs.map((d) =>
-      mapExtractionDocSnapshot(d.id, d.data() as ResumeBankExtractionFirestoreDoc)
+      mapExtractionDocSnapshot(
+        d.id,
+        d.data() as ResumeBankExtractionFirestoreDoc,
+        d.metadata.hasPendingWrites,
+        snapNow
+      )
     );
     list.sort((a, b) => b.sortMs - a.sortMs);
     return list.map((entry) => entry.row);
@@ -206,8 +239,14 @@ export function subscribeResumeBankExtractions(
   return onSnapshot(
     collection(db, path),
     (snap) => {
+      const snapNow = Date.now();
       const list = snap.docs.map((d) =>
-        mapExtractionDocSnapshot(d.id, d.data() as ResumeBankExtractionFirestoreDoc)
+        mapExtractionDocSnapshot(
+          d.id,
+          d.data() as ResumeBankExtractionFirestoreDoc,
+          d.metadata.hasPendingWrites,
+          snapNow
+        )
       );
       list.sort((a, b) => b.sortMs - a.sortMs);
       onData(list.map((entry) => entry.row));

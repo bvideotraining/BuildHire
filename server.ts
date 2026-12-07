@@ -48,6 +48,12 @@ import {
   RESUME_BANK_SYSTEM_PROMPT,
   type ResumeBankExtractionRaw,
 } from './src/lib/resumeBankSheet.ts';
+import {
+  detectCvTextLanguage,
+  hasPrefillIntakeContent,
+  normalizeDetectedCvLanguage,
+  sanitizeExtractedPrefillPayload,
+} from './src/lib/resumeBankWorkflow.ts';
 
 interface FirebaseAppletConfig {
   apiKey: string;
@@ -381,44 +387,51 @@ const RESUME_BANK_GEMINI_SCHEMA = {
   },
 };
 
+const PREFILL_INTAKE_SYSTEM_PROMPT =
+  'Extract ONLY facts present in the CV for the BuildHire employer upload form and return clean JSON matching the schema. First detect the language of the CV document and set "detectedLanguage" to "ENGLISH", "ARABIC", or "MIXED". CRITICAL TRANSLATION RULE: All returned field values MUST be in English. If the CV is written in Arabic (or contains Arabic text), accurately translate and transliterate EVERY field into clean, professional English (no Arabic script in any output field): transliterate candidateName into Latin characters (e.g. "أحمد محمد" -> "Ahmed Mohamed"), translate jobTitle (e.g. "مهندس موقع مدني" -> "Civil Site Engineer"), translate area (e.g. "مدينة نصر" -> "Nasr City"), translate educationMajor (e.g. "هندسة مدنية" -> "Civil Engineering"), translate every experience job title and transliterate/translate company name, convert Arabic-Indic digits to standard ASCII digits (dateOfBirth as YYYY-MM-DD, experience start/end as YYYY-MM or "Present" for "حتى الآن"/"حالياً"), and translate notes into concise English. Map city strictly to "Cairo", "Giza", or "Out of Cairo" (use "Out of Cairo" for Alexandria, Delta, Canal, Upper Egypt, or outside Cairo/Giza; "" if unknown). Map englishLevel strictly to one of "Basic", "Good", "Very Good", "Fluent", "Native", or "" (translate Arabic ratings like ممتاز/بطلاقة -> "Fluent", جيد جداً -> "Very Good", جيد -> "Good", أساسي/مقبول -> "Basic"). Map softwareSkills to applicable values strictly from ["Office", "PDF", "SharePoint", "ERP", "Shop Drawing", "Planning"] (or ["None"] only if none apply; map AutoCAD/Revit/أوتوكاد to "Shop Drawing", Primavera/بريمافيرا to "Planning", Excel/Word/أوفيس to "Office"). Include up to 3 most recent experiences.';
+
 async function geminiAiPrefillIntake(
   ai: GoogleGenAI,
-  contentParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>
+  contentParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
+  options?: { omitResponseSchema?: boolean }
 ): Promise<Record<string, unknown>> {
   const response = await ai.models.generateContent({
     model: 'gemini-4-hydrogen',
     contents: { parts: contentParts },
     config: {
-      temperature: 0,
-      systemInstruction:
-        'Extract ONLY facts present in the CV for the BuildHire employer upload form. Return clean JSON matching the schema. Map city strictly to "Cairo", "Giza", or "Out of Cairo" (use "Out of Cairo" for Alexandria, Delta, Canal, Upper Egypt, or outside Cairo/Giza; "" if unknown). Map englishLevel strictly to one of "Basic", "Good", "Very Good", "Fluent", "Native", or "". Map softwareSkills to applicable values from ["Office", "PDF", "SharePoint", "ERP", "Shop Drawing", "Planning"] (or ["None"] only if none apply). Include up to 3 most recent experiences.',
+      systemInstruction: PREFILL_INTAKE_SYSTEM_PROMPT,
       responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          candidateName: { type: Type.STRING },
-          jobTitle: { type: Type.STRING },
-          dateOfBirth: { type: Type.STRING },
-          area: { type: Type.STRING },
-          city: { type: Type.STRING },
-          educationMajor: { type: Type.STRING },
-          englishLevel: { type: Type.STRING },
-          softwareSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
-          experiences: {
-            type: Type.ARRAY,
-            items: {
+      ...(options?.omitResponseSchema
+        ? {}
+        : {
+            responseSchema: {
               type: Type.OBJECT,
               properties: {
-                job: { type: Type.STRING },
-                company: { type: Type.STRING },
-                start: { type: Type.STRING },
-                end: { type: Type.STRING },
+                detectedLanguage: { type: Type.STRING },
+                candidateName: { type: Type.STRING },
+                jobTitle: { type: Type.STRING },
+                dateOfBirth: { type: Type.STRING },
+                area: { type: Type.STRING },
+                city: { type: Type.STRING },
+                educationMajor: { type: Type.STRING },
+                englishLevel: { type: Type.STRING },
+                softwareSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+                experiences: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      job: { type: Type.STRING },
+                      company: { type: Type.STRING },
+                      start: { type: Type.STRING },
+                      end: { type: Type.STRING },
+                    },
+                  },
+                },
+                notes: { type: Type.STRING },
               },
             },
-          },
-          notes: { type: Type.STRING },
-        },
-      },
+          }),
     },
   });
 
@@ -2331,6 +2344,7 @@ export async function createBuildHireApp(options?: {
         fileName?: unknown;
         mimeType?: unknown;
         fileBase64?: unknown;
+        fallbackResumeText?: unknown;
       };
 
       if (
@@ -2372,11 +2386,25 @@ export async function createBuildHireApp(options?: {
         return;
       }
 
-      let contentParts: Array<
+      const clientFallbackText =
+        typeof body.fallbackResumeText === 'string'
+          ? body.fallbackResumeText.trim().slice(0, 24000)
+          : '';
+
+      let rawTextForLangHint = clientFallbackText;
+      let pdfBaseContentParts: Array<
         { text: string } | { inlineData: { mimeType: string; data: string } }
-      >;
+      > = [];
+      let textOnlyContentParts: Array<{ text: string }> = [];
+
       if (scanResult.ext === '.pdf') {
-        contentParts = [
+        const preScanLang = clientFallbackText ? detectCvTextLanguage(clientFallbackText) : 'UNKNOWN';
+        const basePrompt =
+          clientFallbackText.length >= 20
+            ? `Check whether this CV PDF is in English or Arabic (text-layer hint: ${preScanLang}). If it is in Arabic or bilingual, translate and transliterate all extracted candidate intake fields into clean English for the BuildHire employer upload form. Use both the attached PDF document and its extracted text layer below:\n\n${clientFallbackText}`
+            : 'Read every visible page, header, table, and column of this CV PDF (perform visual OCR if scanned or outlined). Check whether this CV PDF is in English or Arabic. If it is in Arabic or bilingual, translate and transliterate all extracted candidate intake fields into clean English for the BuildHire employer upload form.';
+
+        pdfBaseContentParts = [
           {
             inlineData: {
               mimeType: 'application/pdf',
@@ -2384,44 +2412,178 @@ export async function createBuildHireApp(options?: {
             },
           },
           {
-            text: 'Extract candidate intake fields for the BuildHire employer upload form.',
+            text: basePrompt,
           },
         ];
-      } else if (scanResult.ext === '.docx') {
-        try {
-          const result = await mammoth.extractRawText({ buffer });
-          const text = result.value.trim().slice(0, 20000);
-          if (text.length < 20) {
-            res.status(400).json({ error: 'The uploaded DOCX file contains no readable text.' });
-            return;
-          }
-          contentParts = [
+
+        if (clientFallbackText.length >= 20) {
+          textOnlyContentParts = [
             {
-              text: `Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${text}`,
+              text: `Detected file language hint: ${preScanLang}. If Arabic or Mixed, translate and transliterate all extracted fields into clean English. Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${clientFallbackText}`,
             },
           ];
+        }
+      } else if (scanResult.ext === '.docx') {
+        let text = '';
+        try {
+          const result = await mammoth.extractRawText({ buffer });
+          text = result.value.trim().slice(0, 20000);
         } catch {
-          res.status(400).json({ error: 'Failed to read DOCX document structure.' });
+          text = '';
+        }
+        if (text.length < 20 && clientFallbackText.length >= 20) {
+          text = clientFallbackText.slice(0, 20000);
+        }
+        if (text.length < 20) {
+          res.status(400).json({ error: 'The uploaded DOCX file contains no readable text.' });
           return;
         }
+        rawTextForLangHint = text;
+        const preScanLang = detectCvTextLanguage(text);
+        textOnlyContentParts = [
+          {
+            text: `Detected file language hint: ${preScanLang}. If Arabic or Mixed, translate and transliterate all extracted fields into clean English. Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${text}`,
+          },
+        ];
       } else {
-        const text = buffer.toString('utf-8').trim().slice(0, 20000);
+        const text = (buffer.toString('utf-8').trim() || clientFallbackText).slice(0, 20000);
         if (text.length < 20) {
           res.status(400).json({ error: 'The uploaded text file is too short to parse.' });
           return;
         }
-        contentParts = [
+        rawTextForLangHint = text;
+        const preScanLang = detectCvTextLanguage(text);
+        textOnlyContentParts = [
           {
-            text: `Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${text}`,
+            text: `Detected file language hint: ${preScanLang}. If Arabic or Mixed, translate and transliterate all extracted fields into clean English. Extract candidate intake fields for the BuildHire employer upload form from this CV text:\n\n${text}`,
           },
         ];
       }
 
       try {
-        const response = await geminiAiPrefillIntake(ai, contentParts);
+        let rawResponse: Record<string, unknown> = {};
+        let sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+        let usedModel = 'gemini-4-hydrogen';
+
+        if (scanResult.ext === '.pdf') {
+          try {
+            rawResponse = await geminiAiPrefillIntake(ai, pdfBaseContentParts);
+            sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+          } catch (firstErr) {
+            if (textOnlyContentParts.length === 0) {
+              // Retry once with schema-relaxed OCR JSON before throwing
+              rawResponse = await geminiAiPrefillIntake(
+                ai,
+                [
+                  pdfBaseContentParts[0],
+                  {
+                    text: 'Return a single JSON object with keys: detectedLanguage, candidateName, jobTitle, dateOfBirth, area, city, educationMajor, englishLevel, softwareSkills (array), experiences (array of {job, company, start, end}), notes. Perform OCR on all pages of this CV and output all values in English.',
+                  },
+                ],
+                { omitResponseSchema: true }
+              );
+              sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+              if (!hasPrefillIntakeContent(sanitized)) {
+                throw firstErr;
+              }
+            }
+          }
+
+          // Stage 2: If PDF binary+schema returned empty or threw, run text-only rescue
+          if (!hasPrefillIntakeContent(sanitized) && textOnlyContentParts.length > 0) {
+            rawResponse = await geminiAiPrefillIntake(ai, textOnlyContentParts);
+            sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+          }
+
+          // Stage 3: Schema-relaxed visual OCR rescue on PDF binary
+          if (!hasPrefillIntakeContent(sanitized)) {
+            rawResponse = await geminiAiPrefillIntake(
+              ai,
+              [
+                pdfBaseContentParts[0],
+                {
+                  text: 'Perform visual OCR across every page of this CV PDF (including graphics, headers, tables, and sidebars). Return a JSON object with keys: detectedLanguage ("ENGLISH"|"ARABIC"|"MIXED"), candidateName, jobTitle, dateOfBirth, area, city ("Cairo"|"Giza"|"Out of Cairo"|""), educationMajor, englishLevel ("Basic"|"Good"|"Very Good"|"Fluent"|"Native"|""), softwareSkills (array), experiences (array of {job, company, start, end}), notes. Translate Arabic to English.',
+                },
+              ],
+              { omitResponseSchema: true }
+            );
+            sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+          }
+
+          // Stage 4: Optional Anthropic Claude PDF fallback if configured and Gemini returned empty
+          const anthropicKey = getAnthropicApiKey();
+          if (!hasPrefillIntakeContent(sanitized) && anthropicKey) {
+            try {
+              const claudeModel = getAnthropicModel();
+              const claudeBody = {
+                model: claudeModel,
+                max_tokens: 2048,
+                temperature: 0,
+                system: PREFILL_INTAKE_SYSTEM_PROMPT,
+                messages: [
+                  {
+                    role: 'user',
+                    content: [
+                      {
+                        type: 'document',
+                        source: {
+                          type: 'base64',
+                          media_type: 'application/pdf',
+                          data: buffer.toString('base64'),
+                        },
+                      },
+                      {
+                        type: 'text',
+                        text: 'Return ONLY a JSON object with detectedLanguage, candidateName, jobTitle, dateOfBirth, area, city, educationMajor, englishLevel, softwareSkills, experiences, and notes.',
+                      },
+                    ],
+                  },
+                ],
+              };
+              const claudeJson = await callAnthropicMessages({
+                apiKey: anthropicKey,
+                body: claudeBody,
+                timeoutMs: 12000,
+              });
+              const claudeSanitized = sanitizeExtractedPrefillPayload(claudeJson);
+              if (hasPrefillIntakeContent(claudeSanitized)) {
+                sanitized = claudeSanitized;
+                usedModel = claudeModel;
+              }
+            } catch {
+              // Keep existing error handling below if Claude fallback fails
+            }
+          }
+        } else {
+          rawResponse = await geminiAiPrefillIntake(ai, textOnlyContentParts);
+          sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+          if (!hasPrefillIntakeContent(sanitized)) {
+            rawResponse = await geminiAiPrefillIntake(ai, textOnlyContentParts, {
+              omitResponseSchema: true,
+            });
+            sanitized = sanitizeExtractedPrefillPayload(rawResponse);
+          }
+        }
+
+        if (!hasPrefillIntakeContent(sanitized)) {
+          res.status(422).json({
+            error:
+              'No readable candidate fields could be extracted from this CV file. It may be image-only, password-protected, or blank — it remains queued below so you can fill the fields manually.',
+          });
+          return;
+        }
+
+        const detectedLanguage = normalizeDetectedCvLanguage(
+          sanitized.detectedLanguage ||
+            (typeof rawResponse.detectedLanguage === 'string'
+              ? rawResponse.detectedLanguage
+              : undefined),
+          rawTextForLangHint
+        );
         res.json({
-          intake: response,
-          model: 'gemini-4-hydrogen',
+          intake: sanitized,
+          detectedLanguage,
+          model: usedModel,
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'CV intake auto-fill failed.';

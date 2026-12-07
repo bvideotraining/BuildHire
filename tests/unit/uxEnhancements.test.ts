@@ -10,9 +10,17 @@ import {
   RESUME_BANK_CLAUDE_MODEL,
 } from '../../src/lib/resumeBankSheet.ts';
 import {
+  detectCvTextLanguage,
   findDuplicateEmployerUpload,
   findDuplicateExtractionCandidate,
+  hasPrefillIntakeContent,
   mergePrefillIntoEmployerIntakeForm,
+  normalizeArabicIndicDigits,
+  normalizeDetectedCvLanguage,
+  normalizePrefillExperienceEnd,
+  resolveSnapshotSortMillis,
+  sanitizeExtractedPrefillPayload,
+  selectResumesForCountExtraction,
 } from '../../src/lib/resumeBankWorkflow.ts';
 
 describe('UX Enhancements: Quick Apply, Duplicate Guards, Intake Prefill & AI Fit Excel', () => {
@@ -168,6 +176,57 @@ describe('UX Enhancements: Quick Apply, Duplicate Guards, Intake Prefill & AI Fi
     assert.equal(merged.experiences[0].company, 'Orascom');
   });
 
+  it('replaces previously auto-filled CV metadata when selecting a second CV with overwriteExisting', () => {
+    const firstCvForm = mergePrefillIntoEmployerIntakeForm(
+      createInitialEmployerIntakeForm('Alkayal Construction'),
+      {
+        candidateName: 'Eslam Mohamed Abd El Aal',
+        jobTitle: 'Senior Procurement Specialist',
+        dateOfBirth: '1993-04-12',
+        area: 'Faisal - The King St.',
+        city: 'Giza',
+        educationMajor: 'Tourism & Hotel Management',
+        englishLevel: 'Good',
+        softwareSkills: ['Office', 'ERP'],
+        experiences: [
+          { job: 'Senior Procurement Specialist', company: 'MJA Alkayal Construction', start: '2024-01', end: 'Present' },
+          { job: 'Procurement Specialist', company: 'El Hadaf for Hotel Supplies', start: '2020-01', end: '2024-01' },
+        ],
+        notes: 'First CV note',
+      }
+    );
+
+    const secondCvForm = mergePrefillIntoEmployerIntakeForm(
+      firstCvForm,
+      {
+        candidateName: 'Mostafa Hassan Ali',
+        jobTitle: 'Site Civil Engineer',
+        area: 'Nasr City',
+        city: 'Cairo',
+        educationMajor: 'Civil Engineering',
+        englishLevel: 'Very Good',
+        softwareSkills: ['Shop Drawing'],
+        experiences: [
+          { job: 'Site Civil Engineer', company: 'Hassan Allam', start: '2022-03', end: 'Present' },
+        ],
+      },
+      { overwriteExisting: true }
+    );
+
+    assert.equal(secondCvForm.companyName, 'Alkayal Construction');
+    assert.equal(secondCvForm.candidateName, 'Mostafa Hassan Ali');
+    assert.equal(secondCvForm.jobTitle, 'Site Civil Engineer');
+    assert.equal(secondCvForm.dateOfBirth, '');
+    assert.equal(secondCvForm.area, 'Nasr City');
+    assert.equal(secondCvForm.city, 'Cairo');
+    assert.equal(secondCvForm.educationMajor, 'Civil Engineering');
+    assert.equal(secondCvForm.englishLevel, 'Very Good');
+    assert.deepEqual(secondCvForm.softwareSkills, ['Shop Drawing']);
+    assert.equal(secondCvForm.experiences.length, 1);
+    assert.equal(secondCvForm.experiences[0].company, 'Hassan Allam');
+    assert.equal(secondCvForm.notes, '');
+  });
+
   it('appends AI Fit Score and AI Fit Reason columns when exporting ranked Resume Bank rows to Excel', () => {
     const row = normalizeResumeBankExtraction({
       id: 'fit_row_1',
@@ -211,4 +270,162 @@ describe('UX Enhancements: Quick Apply, Duplicate Guards, Intake Prefill & AI Fi
     const targetMeta = infoJson.find((m) => m.Property === 'Target Job Fit Ranking');
     assert.equal(targetMeta?.Value, 'Senior Planning Engineer');
   });
+
+  it('selects an exact or unlimited count of uploaded resumes for extraction by scope', () => {
+    const items = Array.from({ length: 12 }, (_, idx) => ({ id: `cv_${idx + 1}` }));
+    const extracted = new Set(['cv_1', 'cv_3']);
+
+    const firstFiveUnextracted = selectResumesForCountExtraction(items, extracted, {
+      count: 5,
+      scope: 'UNEXTRACTED',
+    });
+    assert.equal(firstFiveUnextracted.unextractedCount, 10);
+    assert.equal(firstFiveUnextracted.eligibleItems.length, 10);
+    assert.deepEqual(
+      firstFiveUnextracted.selectedItems.map((i) => i.id),
+      ['cv_2', 'cv_4', 'cv_5', 'cv_6', 'cv_7']
+    );
+
+    const allRemaining = selectResumesForCountExtraction(items, extracted, {
+      count: 'ALL',
+      scope: 'UNEXTRACTED',
+    });
+    assert.equal(allRemaining.selectedItems.length, 10);
+
+    const reextractEight = selectResumesForCountExtraction(items, extracted, {
+      count: 8,
+      scope: 'ALL',
+    });
+    assert.equal(reextractEight.eligibleItems.length, 12);
+    assert.equal(reextractEight.selectedItems.length, 8);
+    assert.equal(reextractEight.selectedItems[0].id, 'cv_1');
+
+    const invalidZero = selectResumesForCountExtraction(items, extracted, {
+      count: -3,
+      scope: 'UNEXTRACTED',
+    });
+    assert.equal(invalidZero.selectedItems.length, 0);
+  });
+
+  it('detects English vs Arabic CVs and normalizes Arabic fallback values into English intake fields', () => {
+    assert.equal(
+      detectCvTextLanguage('السيرة الذاتية - مهندس موقع مدني - القاهرة - الخبرة العملية حتى الآن'),
+      'ARABIC'
+    );
+    assert.equal(
+      detectCvTextLanguage('Senior Civil Site Engineer with 8 years of experience in Cairo'),
+      'ENGLISH'
+    );
+    assert.equal(
+      detectCvTextLanguage('مهندس معماري Senior Architect يعمل في AutoCAD والإنشاءات منذ سنوات'),
+      'MIXED'
+    );
+
+    assert.equal(normalizeDetectedCvLanguage('arabic'), 'ARABIC');
+    assert.equal(normalizeDetectedCvLanguage(undefined, 'الخبرة العملية مهندس مدني'), 'ARABIC');
+    assert.equal(normalizeArabicIndicDigits('١٩٩٤-٠٥-٢٠'), '1994-05-20');
+    assert.equal(normalizePrefillExperienceEnd('حتى الآن'), 'Present');
+
+    const arabicNormalizedForm = mergePrefillIntoEmployerIntakeForm(
+      createInitialEmployerIntakeForm(),
+      {
+        candidateName: 'Tarek Mahmoud Hassan',
+        jobTitle: 'Civil Site Engineer',
+        dateOfBirth: '١٩٩٢-٠٨-١٤',
+        area: 'Nasr City',
+        city: 'القاهرة',
+        educationMajor: 'Civil Engineering',
+        englishLevel: 'جيد جداً',
+        softwareSkills: ['أوتوكاد', 'بريمافيرا'],
+        experiences: [
+          { job: 'Site Engineer', company: 'Arab Contractors', start: '٢٠٢٠-٠١', end: 'حتى الآن' },
+        ],
+      }
+    );
+
+    assert.equal(arabicNormalizedForm.dateOfBirth, '1992-08-14');
+    assert.equal(arabicNormalizedForm.city, 'Cairo');
+    assert.equal(arabicNormalizedForm.englishLevel, 'Very Good');
+    assert.deepEqual(arabicNormalizedForm.softwareSkills, ['Shop Drawing', 'Planning']);
+    assert.equal(arabicNormalizedForm.experiences[0].start, '2020-01');
+    assert.equal(arabicNormalizedForm.experiences[0].end, 'Present');
+  });
+
+  it('keeps pending serverTimestamp uploads sorted above older rows and preserves duplicate record fields', () => {
+    const snapNow = 1_765_000_000_000;
+    const pendingUploadSort = resolveSnapshotSortMillis(0, 0, true, snapNow);
+    const createdOnlySort = resolveSnapshotSortMillis(0, 1_764_900_000_000, false, snapNow);
+    const olderUpdatedSort = resolveSnapshotSortMillis(1_764_800_000_000, 1_764_700_000_000, false, snapNow);
+    const missingTimestampsSettled = resolveSnapshotSortMillis(0, 0, false, snapNow);
+
+    assert.ok(pendingUploadSort > olderUpdatedSort);
+    assert.equal(createdOnlySort, 1_764_900_000_000);
+    assert.equal(missingTimestampsSettled, 0);
+
+    const existingList = [
+      {
+        id: 'emp_old',
+        candidateNameHint: 'Ashraf Mohamed El-Hadidy',
+        fileName: 'Ashraf- Procurement -CV.pdf',
+        fileSha256: 'abc123sha',
+        uploadedByName: 'Mohamed Sabry',
+        companyName: '',
+        extractedPreviewText: '',
+        notes: '',
+      },
+    ];
+    const dup = findDuplicateEmployerUpload(
+      {
+        candidateName: 'Ashraf Mohamed El-Hadidy',
+        fileName: 'Ashraf- Procurement -CV (1).pdf',
+        fileSha256: 'abc123sha',
+      },
+      existingList
+    );
+    assert.ok(dup);
+    assert.equal(dup.matchReason, 'SHA256');
+    assert.equal(dup.existing.fileName, 'Ashraf- Procurement -CV.pdf');
+    assert.equal(dup.existing.uploadedByName, 'Mohamed Sabry');
+  });
+
+  it('rejects empty or placeholder AI prefill responses and unwraps alias/nested prefill payloads', () => {
+    const emptyPayload = sanitizeExtractedPrefillPayload({
+      detectedLanguage: 'UNKNOWN',
+      candidateName: '',
+      jobTitle: 'N/A',
+      area: 'null',
+      city: 'None',
+      educationMajor: '-',
+      englishLevel: '',
+      softwareSkills: ['None'],
+      experiences: [{ job: '', company: '' }],
+    });
+    assert.equal(hasPrefillIntakeContent(emptyPayload), false);
+
+    const wrappedAlias = sanitizeExtractedPrefillPayload([
+      {
+        intake: {
+          detectedLanguage: 'ENGLISH',
+          fullName: 'Mohamed Atef',
+          latestJobTitle: 'Procurement Engineer',
+          addressCity: 'Cairo',
+          addressArea: 'Nasr City',
+          major: 'Civil Engineering',
+          software: ['Office', 'ERP'],
+          workHistory: [{ role: 'Procurement Engineer', employer: 'Hassan Allam', start: '2021-03', end: 'Present' }],
+        },
+      },
+    ]);
+    assert.equal(hasPrefillIntakeContent(wrappedAlias), true);
+    assert.equal(wrappedAlias.candidateName, 'Mohamed Atef');
+    assert.equal(wrappedAlias.jobTitle, 'Procurement Engineer');
+    assert.equal(wrappedAlias.city, 'Cairo');
+    assert.equal(wrappedAlias.area, 'Nasr City');
+    assert.equal(wrappedAlias.educationMajor, 'Civil Engineering');
+    assert.deepEqual(wrappedAlias.softwareSkills, ['Office', 'ERP']);
+    assert.equal(wrappedAlias.experiences?.[0].job, 'Procurement Engineer');
+    assert.equal(wrappedAlias.experiences?.[0].company, 'Hassan Allam');
+  });
 });
+
+

@@ -329,6 +329,13 @@ export async function saveSiteDropdowns(params: {
       ...o,
       order: i + 1,
     })),
+    interviewJobTitles: sanitizeDropdownListItems(
+      d.interviewJobTitles,
+      DEFAULT_DROPDOWNS.interviewJobTitles
+    ).map((o, i) => ({
+      ...o,
+      order: i + 1,
+    })),
     updatedByUid: params.actorUid,
   };
 
@@ -344,7 +351,7 @@ export async function saveSiteDropdowns(params: {
       action: 'CMS_UPDATED',
       targetCollection: 'siteConfig',
       targetId: 'dropdowns',
-      summary: `Updated editable dropdown catalogs (${clean.cities.length} cities, ${clean.specializations.length} specializations, ${clean.certifications.length} certifications)`,
+      summary: `Updated editable dropdown catalogs (${clean.cities.length} cities, ${clean.specializations.length} specializations, ${clean.interviewJobTitles.length} interview job titles)`,
     });
     return clean;
   } catch (err) {

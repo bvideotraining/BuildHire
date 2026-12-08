@@ -6,6 +6,9 @@ import { createInitialEmployerIntakeForm } from '../../src/lib/resumeBankIntake.
 import {
   normalizeResumeBankExtraction,
   buildResumeBankWorkbook,
+  buildManualSheetSeedFields,
+  sanitizeManualSheetFields,
+  RESUME_BANK_COLUMN_MAX_LEN,
   RESUME_BANK_CLAUDE_EFFORT,
   RESUME_BANK_CLAUDE_MODEL,
 } from '../../src/lib/resumeBankSheet.ts';
@@ -22,6 +25,8 @@ import {
   sanitizeExtractedPrefillPayload,
   selectResumesForCountExtraction,
 } from '../../src/lib/resumeBankWorkflow.ts';
+import { normalizeDropdownsConfig } from '../../src/lib/dropdownCatalog.ts';
+import { buildInterviewJobTitleOptions } from '../../src/lib/interviewMonitorFirestore.ts';
 
 describe('UX Enhancements: Quick Apply, Duplicate Guards, Intake Prefill & AI Fit Excel', () => {
   it('derives Quick Apply defaults from primary resume, default salary, and default pitch', () => {
@@ -426,6 +431,108 @@ describe('UX Enhancements: Quick Apply, Duplicate Guards, Intake Prefill & AI Fi
     assert.equal(wrappedAlias.experiences?.[0].job, 'Procurement Engineer');
     assert.equal(wrappedAlias.experiences?.[0].company, 'Hassan Allam');
   });
+
+  it('seeds manual candidate sheet fields from failed resume metadata and clamps/computes age', () => {
+    const seeded = buildManualSheetSeedFields({
+      sourceSection: 'EMPLOYER_UPLOADS',
+      candidateName: '  Karim   Adel  ',
+      dateOfBirth: '1994-05-15',
+      area: 'Maadi',
+      city: 'Cairo',
+      educationMajor: 'Civil Engineering',
+      englishLevel: 'Very Good',
+      softwareSkills: ['None', 'Office', 'ERP'],
+      experiences: [
+        { job: 'Site Engineer', company: 'Orascom Construction', start: '2021-01', end: 'Present' },
+      ],
+      notes: 'Manual fallback check',
+    });
+
+    assert.equal(seeded.applicantName, 'Karim Adel');
+    assert.equal(seeded.addressArea, 'Maadi');
+    assert.equal(seeded.addressCity, 'Cairo');
+    assert.equal(seeded.major, 'Civil Engineering');
+    assert.equal(seeded.skillsLanguage, 'English (Very Good)');
+    assert.equal(seeded.skillsSoftware, 'Office, ERP');
+    assert.equal(seeded.latestJobTitle, 'Site Engineer');
+    assert.equal(seeded.companyName, 'Orascom Construction');
+    assert.equal(seeded.startEndMonthYear, '2021-01 – Present');
+    assert.equal(seeded.achievements, 'Manual fallback check');
+    assert.ok(/^\d{2}$/.test(seeded.age));
+
+    const longName = 'A'.repeat(250);
+    const sanitized = sanitizeManualSheetFields({
+      applicantName: longName,
+      graduationYear: '2016',
+    });
+    assert.equal(sanitized.applicantName.length, RESUME_BANK_COLUMN_MAX_LEN.applicantName);
+    assert.ok(sanitized.age.includes('est. grad 2016'));
+  });
+
+  it('normalizes Admin & CMS interviewJobTitles and builds Interview Monitor dropdown options reflecting add/edit/hide/delete', () => {
+    const fallbackConfig = normalizeDropdownsConfig(undefined);
+    assert.ok(fallbackConfig.interviewJobTitles.length >= 10);
+
+    const editedConfig = normalizeDropdownsConfig({
+      interviewJobTitles: [
+        {
+          id: 'job-01',
+          value: 'Senior Site Civil Engineer',
+          labelEn: 'Lead Site Civil Engineer (Edited)',
+          labelAr: 'كبير مهندسي الموقع المدني',
+          meta: 'site-civil-engineering',
+          visible: true,
+          order: 1,
+        },
+        {
+          id: 'ijt-hidden',
+          value: 'Hidden Role',
+          labelEn: 'Hidden Role',
+          labelAr: 'دور مخفي',
+          meta: '',
+          visible: false,
+          order: 2,
+        },
+        {
+          id: 'ijt-custom',
+          value: 'BIM Digital Twin Lead',
+          labelEn: 'BIM Digital Twin Lead',
+          labelAr: 'قائد التوأم الرقمي BIM',
+          meta: 'bim-planning-qs',
+          visible: true,
+          order: 3,
+        },
+      ],
+    });
+
+    const enOptions = buildInterviewJobTitleOptions({
+      cmsJobTitles: editedConfig.interviewJobTitles,
+      jobs: [
+        {
+          id: 'job-01',
+          title: 'Senior Site Civil Engineer',
+          siteLocation: 'New Administrative Capital',
+          categorySlug: 'site-civil-engineering',
+        },
+      ],
+      lang: 'en',
+    });
+
+    assert.deepEqual(
+      enOptions.map((o) => o.title),
+      ['Lead Site Civil Engineer (Edited)', 'BIM Digital Twin Lead']
+    );
+    assert.equal(enOptions[0].location, 'New Administrative Capital');
+    assert.equal(enOptions[1].categorySlug, 'bim-planning-qs');
+
+    const arOptions = buildInterviewJobTitleOptions({
+      cmsJobTitles: editedConfig.interviewJobTitles,
+      jobs: [],
+      lang: 'ar',
+    });
+    assert.deepEqual(
+      arOptions.map((o) => o.title),
+      ['كبير مهندسي الموقع المدني', 'قائد التوأم الرقمي BIM']
+    );
+  });
 });
-
-

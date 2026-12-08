@@ -36,6 +36,7 @@ import {
   formatSalaryFilterSummary,
   matchesSalaryRange,
 } from '../../lib/salaryFilter';
+import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { Checkbox, Input, Label, Select } from '../ui/form-controls';
@@ -217,12 +218,14 @@ export function JobFeed({
     });
 
     return [...result].sort((a, b) => {
+      const aSal = a.includeMonthlyPackage === false ? -1 : a.salaryMax;
+      const bSal = b.includeMonthlyPackage === false ? -1 : b.salaryMax;
       if (sortBy === 'urgent') {
         if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
-        return b.salaryMax - a.salaryMax;
+        return bSal - aSal;
       }
       if (sortBy === 'salary_desc') {
-        return b.salaryMax - a.salaryMax;
+        return bSal - aSal;
       }
       return a.title.localeCompare(b.title);
     });
@@ -843,12 +846,21 @@ export function JobFeed({
 
                   <div className="flex items-start gap-2.5">
                     <div className="text-end">
-                      <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                        {job.salaryMin.toLocaleString()} – {job.salaryMax.toLocaleString()} {job.salaryCurrency}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {lang === 'en' ? 'per month' : 'شهرياً'}
-                      </p>
+                      {job.includeMonthlyPackage === false ? (
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {formatPackageDisclosureLabel(job, lang, 'compact')}
+                        </p>
+                      ) : (
+                        <>
+                          <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                            {job.salaryMin.toLocaleString()} – {job.salaryMax.toLocaleString()}{' '}
+                            {job.salaryCurrency}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {lang === 'en' ? 'per month' : 'شهرياً'}
+                          </p>
+                        </>
+                      )}
                     </div>
                     {onShareJob && (
                       <button

@@ -40,6 +40,15 @@ test('matchesSalaryRange checks overlap between job pay band and expected salary
   assert.equal(matchesSalaryRange(seniorJob, 25000, 40000, 60000), true);
   assert.equal(matchesSalaryRange(seniorJob, 40000, null, 60000), true);
   assert.equal(matchesSalaryRange(seniorJob, 55000, null, 60000), false);
+
+  const hiddenPackageJob = {
+    salaryMin: 20000,
+    salaryMax: 95000,
+    includeMonthlyPackage: false,
+  };
+  assert.equal(matchesSalaryRange(hiddenPackageJob, 0, null, 60000), true);
+  assert.equal(matchesSalaryRange(hiddenPackageJob, 12000, 25000, 60000), false);
+  assert.equal(deriveSalaryCeiling([hiddenPackageJob]), DEFAULT_SALARY_CEILING);
 });
 
 test('detectActiveSalaryBracket identifies preset brackets or custom ranges', () => {

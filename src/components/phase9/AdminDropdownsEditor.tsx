@@ -31,6 +31,7 @@ interface AdminDropdownsEditorProps {
   lang: Lang;
   actorUid: string;
   actorName: string;
+  initialActiveKey?: DropdownListKey;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
 }
 
@@ -38,11 +39,12 @@ export function AdminDropdownsEditor({
   lang,
   actorUid,
   actorName,
+  initialActiveKey,
   onPushToast,
 }: AdminDropdownsEditorProps) {
   const { dropdowns, setDropdownsLocal } = useSiteConfig();
   const [draft, setDraft] = useState<SiteDropdownsConfig>(dropdowns);
-  const [activeKey, setActiveKey] = useState<DropdownListKey>('cities');
+  const [activeKey, setActiveKey] = useState<DropdownListKey>(initialActiveKey ?? 'cities');
   const [searchQuery, setSearchQuery] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -54,6 +56,13 @@ export function AdminDropdownsEditor({
   useEffect(() => {
     setDraft(dropdowns);
   }, [dropdowns]);
+
+  useEffect(() => {
+    if (initialActiveKey) {
+      setActiveKey(initialActiveKey);
+      setSearchQuery('');
+    }
+  }, [initialActiveKey]);
 
   const activeMeta = useMemo(
     () => DROPDOWN_LIST_META.find((m) => m.key === activeKey) ?? DROPDOWN_LIST_META[0],
@@ -100,8 +109,8 @@ export function AdminDropdownsEditor({
     const cleanEn = newLabelEn.trim();
     const cleanValue =
       newValue.trim() ||
-      (activeKey === 'cities'
-        ? cleanEn
+      (activeKey === 'cities' || activeKey === 'interviewJobTitles'
+        ? cleanEn.slice(0, 80)
         : cleanEn
             .toUpperCase()
             .replace(/[^A-Z0-9]+/g, '_')
@@ -306,9 +315,11 @@ export function AdminDropdownsEditor({
                 placeholder={
                   activeKey === 'cities'
                     ? 'e.g. Mansoura'
-                    : activeKey === 'specializations'
-                      ? 'e.g. MEP_ENGINEERING'
-                      : 'e.g. CUSTOM_VALUE'
+                    : activeKey === 'interviewJobTitles'
+                      ? 'e.g. BIM Project Manager'
+                      : activeKey === 'specializations'
+                        ? 'e.g. MEP_ENGINEERING'
+                        : 'e.g. CUSTOM_VALUE'
                 }
               />
             </div>

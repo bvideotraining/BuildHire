@@ -128,6 +128,7 @@ export interface JobAlertComparableJob {
   salaryMin: number;
   salaryMax: number;
   salaryCurrency: string;
+  includeMonthlyPackage?: boolean;
   accommodationProvided?: boolean;
   isUrgent?: boolean;
   status: string;
@@ -164,7 +165,10 @@ export function matchesJobAlert(
   }
 
   const minSalary = Math.max(0, Number(alert.minSalary) || 0);
-  if (minSalary > 0 && (Number(job.salaryMax) || 0) < minSalary) {
+  if (
+    minSalary > 0 &&
+    (job.includeMonthlyPackage === false || (Number(job.salaryMax) || 0) < minSalary)
+  ) {
     return false;
   }
 
@@ -215,6 +219,8 @@ export function findMatchingJobsForAlert<T extends JobAlertComparableJob>(
       if (Boolean(a.isUrgent) !== Boolean(b.isUrgent)) {
         return a.isUrgent ? -1 : 1;
       }
-      return (Number(b.salaryMax) || 0) - (Number(a.salaryMax) || 0);
+      const aSalary = a.includeMonthlyPackage === false ? -1 : Number(a.salaryMax) || 0;
+      const bSalary = b.includeMonthlyPackage === false ? -1 : Number(b.salaryMax) || 0;
+      return bSalary - aSalary;
     });
 }

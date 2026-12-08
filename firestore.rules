@@ -242,6 +242,16 @@ service cloud.firestore {
         && data.requiresExpiry is bool;
     }
 
+    function isValidJobShareImageUrl(val) {
+      return val is string
+        && val.size() <= 250000
+        && (
+          val == '' ||
+          val.matches('^https?://[^\\s]+$') ||
+          val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     function isValidJob(data) {
       return data.keys().hasAll([
           'id', 'slug', 'ownerUid', 'companyName', 'categorySlug', 'title',
@@ -252,10 +262,12 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'slug', 'ownerUid', 'companyName', 'categorySlug', 'title',
           'siteLocation', 'country', 'employmentType', 'experienceLevel',
-          'salaryMin', 'salaryMax', 'salaryCurrency', 'accommodationProvided',
-          'transportProvided', 'isUrgent', 'status', 'description', 'requirements',
-          'noticePeriod', 'benefits', 'companyUrl', 'openings',
-          'deadline', 'screeningQuestion', 'createdAt', 'updatedAt'
+          'salaryMin', 'salaryMax', 'salaryCurrency', 'includeMonthlyPackage',
+          'accommodationProvided', 'transportProvided', 'isUrgent', 'status',
+          'description', 'requirements', 'noticePeriod', 'benefits', 'companyUrl',
+          'openings', 'deadline', 'screeningQuestion',
+          'shareImageMode', 'shareImageUrl', 'shareImageWidth', 'shareImageHeight',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 160
@@ -270,6 +282,7 @@ service cloud.firestore {
         && data.salaryMin is number && data.salaryMin >= 0
         && data.salaryMax is number && data.salaryMax >= data.salaryMin
         && data.salaryCurrency is string && data.salaryCurrency.size() >= 3 && data.salaryCurrency.size() <= 6
+        && (!('includeMonthlyPackage' in data) || data.includeMonthlyPackage is bool)
         && data.accommodationProvided is bool
         && data.transportProvided is bool
         && data.isUrgent is bool
@@ -282,6 +295,10 @@ service cloud.firestore {
         && (!('openings' in data) || (data.openings is number && data.openings >= 1 && data.openings <= 500))
         && (!('deadline' in data) || (data.deadline is string && data.deadline.size() <= 40))
         && (!('screeningQuestion' in data) || (data.screeningQuestion is string && data.screeningQuestion.size() <= 240))
+        && (!('shareImageMode' in data) || data.shareImageMode in ['QR_CODE', 'CUSTOM_IMAGE'])
+        && (!('shareImageUrl' in data) || isValidJobShareImageUrl(data.shareImageUrl))
+        && (!('shareImageWidth' in data) || (data.shareImageWidth is int && data.shareImageWidth >= 0 && data.shareImageWidth <= 6000))
+        && (!('shareImageHeight' in data) || (data.shareImageHeight is int && data.shareImageHeight >= 0 && data.shareImageHeight <= 6000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -357,8 +374,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerUid', 'jobId', 'jobSlug', 'jobTitle', 'companyName',
           'categorySlug', 'siteLocation', 'employmentType', 'experienceLevel',
-          'salaryMin', 'salaryMax', 'salaryCurrency', 'noticePeriod', 'note',
-          'createdAt', 'updatedAt'
+          'salaryMin', 'salaryMax', 'salaryCurrency', 'includeMonthlyPackage',
+          'noticePeriod', 'note', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.ownerUid)
@@ -373,6 +390,7 @@ service cloud.firestore {
         && data.salaryMin is number && data.salaryMin >= 0
         && data.salaryMax is number && data.salaryMax >= data.salaryMin
         && data.salaryCurrency is string && data.salaryCurrency.size() >= 1 && data.salaryCurrency.size() <= 10
+        && (!('includeMonthlyPackage' in data) || data.includeMonthlyPackage is bool)
         && (!('noticePeriod' in data) || (data.noticePeriod is string && data.noticePeriod.size() <= 80))
         && (!('note' in data) || (data.note is string && data.note.size() <= 300))
         && data.createdAt is timestamp
@@ -1031,12 +1049,12 @@ service cloud.firestore {
       return data.keys().hasAll([
           'id', 'cities', 'specializations', 'categories', 'certifications',
           'employmentTypes', 'experienceLevels', 'availabilityOptions', 'skills',
-          'updatedByUid', 'updatedAt'
+          'interviewJobTitles', 'updatedByUid', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'cities', 'specializations', 'categories', 'certifications',
           'employmentTypes', 'experienceLevels', 'availabilityOptions', 'skills',
-          'updatedByUid', 'updatedAt'
+          'interviewJobTitles', 'updatedByUid', 'updatedAt'
         ])
         && data.id == 'dropdowns'
         && isValidDropdownList(data.cities)
@@ -1047,6 +1065,7 @@ service cloud.firestore {
         && isValidDropdownList(data.experienceLevels)
         && isValidDropdownList(data.availabilityOptions)
         && isValidDropdownList(data.skills)
+        && isValidDropdownList(data.interviewJobTitles)
         && isValidId(data.updatedByUid)
         && data.updatedAt is timestamp;
     }
@@ -1547,9 +1566,11 @@ service cloud.firestore {
             existing().ownerUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'categorySlug', 'siteLocation', 'country', 'employmentType', 'experienceLevel',
-              'salaryMin', 'salaryMax', 'accommodationProvided', 'transportProvided',
+              'salaryMin', 'salaryMax', 'includeMonthlyPackage', 'accommodationProvided', 'transportProvided',
               'isUrgent', 'status', 'description', 'requirements', 'noticePeriod', 'benefits',
-              'companyUrl', 'openings', 'deadline', 'screeningQuestion', 'updatedAt'
+              'companyUrl', 'openings', 'deadline', 'screeningQuestion',
+              'shareImageMode', 'shareImageUrl', 'shareImageWidth', 'shareImageHeight',
+              'updatedAt'
             ])
           )
         );

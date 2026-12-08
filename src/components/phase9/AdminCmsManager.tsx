@@ -4,6 +4,7 @@ import {
   FileText,
   Inbox,
   LayoutTemplate,
+  ListChecks,
   ListTree,
   Newspaper,
   Palette,
@@ -18,6 +19,7 @@ import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { EmptyState, ToastItem } from '../ui/feedback-data';
 import { Input, Label, Select, Textarea } from '../ui/form-controls';
+import { AdminDropdownsEditor } from './AdminDropdownsEditor';
 import { CmsBlogStudio } from './CmsBlogStudio';
 import { CmsPageBuilder } from './CmsPageBuilder';
 import { CmsSubmissionsInbox } from './CmsSubmissionsInbox';
@@ -34,7 +36,14 @@ interface AdminCmsManagerProps {
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
 }
 
-type CmsStudioTab = 'builder' | 'blog' | 'appearance' | 'menus' | 'inbox' | 'notices';
+type CmsStudioTab =
+  | 'builder'
+  | 'blog'
+  | 'appearance'
+  | 'menus'
+  | 'dropdowns'
+  | 'inbox'
+  | 'notices';
 
 interface CmsFormState {
   id?: string;
@@ -185,6 +194,12 @@ export function AdminCmsManager({
       icon: <ListTree className="h-3.5 w-3.5" aria-hidden="true" />,
     },
     {
+      id: 'dropdowns',
+      en: 'Job Titles & Lists',
+      ar: 'المسميات والقوائم',
+      icon: <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />,
+    },
+    {
       id: 'inbox',
       en: 'Forms & Newsletter',
       ar: 'النماذج والنشرة',
@@ -288,6 +303,16 @@ export function AdminCmsManager({
           lang={lang}
           actorUid={actorUid}
           actorName={actorName}
+          onPushToast={onPushToast}
+        />
+      )}
+
+      {studioTab === 'dropdowns' && (
+        <AdminDropdownsEditor
+          lang={lang}
+          actorUid={actorUid}
+          actorName={actorName}
+          initialActiveKey="interviewJobTitles"
           onPushToast={onPushToast}
         />
       )}

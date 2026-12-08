@@ -2734,7 +2734,30 @@ export async function createBuildHireApp(options?: {
         })
       );
       app.get('*', (req, res) => {
-        if (path.extname(req.path)) {
+        const ext = path.extname(req.path).toLowerCase();
+        const STATIC_ASSET_EXTS = new Set([
+          '.js',
+          '.mjs',
+          '.css',
+          '.map',
+          '.png',
+          '.jpg',
+          '.jpeg',
+          '.gif',
+          '.webp',
+          '.svg',
+          '.ico',
+          '.woff',
+          '.woff2',
+          '.ttf',
+          '.eot',
+          '.json',
+          '.txt',
+          '.xml',
+          '.pdf',
+          '.wasm',
+        ]);
+        if (ext && STATIC_ASSET_EXTS.has(ext)) {
           res.status(404).type('text/plain').send('Resource not found.');
           return;
         }

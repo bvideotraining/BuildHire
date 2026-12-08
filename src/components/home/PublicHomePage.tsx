@@ -49,6 +49,7 @@ import {
   type ExperienceLevel,
   type JobDoc,
 } from '../../lib/jobsFirestore';
+import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
 import { CmsBlocksRenderer, SocialShareBar } from '../cms/CmsPublicRenderer';
 import { QuickApplyDrawer } from '../phase5/QuickApplyDrawer';
 import { ShareJobDialog } from '../phase5/ShareJobDialog';
@@ -334,7 +335,9 @@ export function PublicHomePage({
         if (aTime !== bTime) return bTime - aTime;
         if (a.source !== b.source) return a.source === 'firestore' ? -1 : 1;
         if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
-        return b.salaryMax - a.salaryMax;
+        const aSal = a.includeMonthlyPackage === false ? -1 : a.salaryMax;
+        const bSal = b.includeMonthlyPackage === false ? -1 : b.salaryMax;
+        return bSal - aSal;
       })
       .slice(0, 6);
   }, [publishedJobs]);
@@ -383,12 +386,14 @@ export function PublicHomePage({
     });
 
     return [...list].sort((a, b) => {
+      const aSal = a.includeMonthlyPackage === false ? -1 : a.salaryMax;
+      const bSal = b.includeMonthlyPackage === false ? -1 : b.salaryMax;
       if (sortBy === 'urgent') {
         if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
-        return b.salaryMax - a.salaryMax;
+        return bSal - aSal;
       }
       if (sortBy === 'salary_desc') {
-        return b.salaryMax - a.salaryMax;
+        return bSal - aSal;
       }
       return a.title.localeCompare(b.title);
     });
@@ -1394,12 +1399,21 @@ export function PublicHomePage({
                               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                                 {lang === 'en' ? 'Monthly Package' : 'الباقة الشهرية'}
                               </p>
-                              <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                                {job.salaryMin.toLocaleString()} – {job.salaryMax.toLocaleString()} {job.salaryCurrency}
-                              </p>
-                              <p className="text-[11px] text-muted-foreground">
-                                {lang === 'en' ? 'per month' : 'شهرياً'}
-                              </p>
+                              {job.includeMonthlyPackage === false ? (
+                                <p className="text-xs font-medium text-muted-foreground">
+                                  {formatPackageDisclosureLabel(job, lang, 'compact')}
+                                </p>
+                              ) : (
+                                <>
+                                  <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                                    {job.salaryMin.toLocaleString()} –{' '}
+                                    {job.salaryMax.toLocaleString()} {job.salaryCurrency}
+                                  </p>
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {lang === 'en' ? 'per month' : 'شهرياً'}
+                                  </p>
+                                </>
+                              )}
                             </div>
                             <button
                               type="button"

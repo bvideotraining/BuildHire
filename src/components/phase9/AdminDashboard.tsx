@@ -30,6 +30,7 @@ import {
   type VerificationStatus,
 } from '../../lib/firebase';
 import type { CmsPageKind } from '../../lib/cmsWebsite';
+import type { DropdownListKey } from '../../lib/dropdownCatalog';
 import type { JobDoc, JobStatus } from '../../lib/jobsFirestore';
 import {
   bulkDeleteUsers,
@@ -91,6 +92,7 @@ export type AdminTab =
 interface AdminDashboardProps {
   lang: Lang;
   initialTab?: AdminTab;
+  initialDropdownKey?: DropdownListKey;
   initialSettingsTab?: SettingsTab;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: () => void;
@@ -102,6 +104,7 @@ type UserStatusFilter = 'ALL' | 'ACTIVE' | 'SUSPENDED' | 'PENDING';
 export function AdminDashboard({
   lang,
   initialTab,
+  initialDropdownKey,
   initialSettingsTab,
   onPushToast,
   onJumpToAuth,
@@ -109,6 +112,11 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const { user, userDoc, isAdmin, loading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab ?? 'users');
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
   const [snapshot, setSnapshot] = useState<AdminDashboardSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -2037,6 +2045,7 @@ export function AdminDashboard({
                 lang={lang}
                 actorUid={actorUid}
                 actorName={actorName}
+                initialActiveKey={initialDropdownKey}
                 onPushToast={onPushToast}
               />
             )}

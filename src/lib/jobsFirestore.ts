@@ -31,6 +31,12 @@ import {
   ensureInterviewMonitorFromApplication,
   syncInterviewMonitorFromPipelineStage,
 } from './interviewMonitorFirestore';
+import {
+  formatPackageDisclosureLabel,
+  normalizeShareImageMode,
+  sanitizeShareImageUrl,
+  type ShareImageMode,
+} from './jobShareMedia';
 
 export type EmploymentType = 'FULL_TIME' | 'CONTRACT' | 'DAY_RATE' | 'SEASONAL' | (string & {});
 export type ExperienceLevel = 'ENTRY' | 'MID' | 'SENIOR' | 'LEAD' | (string & {});
@@ -67,6 +73,7 @@ export interface JobDoc {
   salaryMin: number;
   salaryMax: number;
   salaryCurrency: string;
+  includeMonthlyPackage?: boolean;
   accommodationProvided: boolean;
   transportProvided: boolean;
   isUrgent: boolean;
@@ -79,6 +86,10 @@ export interface JobDoc {
   openings?: number;
   deadline?: string;
   screeningQuestion?: string;
+  shareImageMode?: ShareImageMode;
+  shareImageUrl?: string;
+  shareImageWidth?: number;
+  shareImageHeight?: number;
   requiredCerts?: string[];
   source: 'firestore' | 'catalog';
   createdAt?: Timestamp;
@@ -97,6 +108,7 @@ export interface JobInput {
   salaryMin: number;
   salaryMax: number;
   salaryCurrency: string;
+  includeMonthlyPackage?: boolean;
   accommodationProvided: boolean;
   transportProvided: boolean;
   isUrgent: boolean;
@@ -109,6 +121,10 @@ export interface JobInput {
   openings: number;
   deadline: string;
   screeningQuestion: string;
+  shareImageMode?: ShareImageMode;
+  shareImageUrl?: string;
+  shareImageWidth?: number;
+  shareImageHeight?: number;
 }
 
 export interface JobApplicationDoc {
@@ -164,6 +180,7 @@ export interface SavedJobDoc {
   salaryMin: number;
   salaryMax: number;
   salaryCurrency: string;
+  includeMonthlyPackage?: boolean;
   noticePeriod?: string;
   note?: string;
   createdAt?: Timestamp;
@@ -315,6 +332,7 @@ export function deriveJobStructuredDetails(
     | 'salaryMin'
     | 'salaryMax'
     | 'salaryCurrency'
+    | 'includeMonthlyPackage'
     | 'requiredCerts'
     | 'description'
     | 'requirements'
@@ -368,10 +386,7 @@ export function deriveJobStructuredDetails(
     }
   }
 
-  const monthlyPackage =
-    lang === 'en'
-      ? `${job.salaryMin.toLocaleString()} – ${job.salaryMax.toLocaleString()} ${job.salaryCurrency} / month`
-      : `${job.salaryMin.toLocaleString()} – ${job.salaryMax.toLocaleString()} ${job.salaryCurrency} / شهرياً`;
+  const monthlyPackage = formatPackageDisclosureLabel(job, lang, 'full');
 
   let benefits = job.benefits?.trim() || '';
   if (!benefits) {
@@ -419,6 +434,8 @@ function seedToJobDoc(seed: SeedJob): JobDoc {
     salaryMin: seed.salaryMin,
     salaryMax: seed.salaryMax,
     salaryCurrency: seed.salaryCurrency,
+    includeMonthlyPackage: true,
+    shareImageMode: 'QR_CODE',
     accommodationProvided: seed.accommodationProvided,
     transportProvided: seed.transportProvided,
     requiredCerts: seed.requiredCerts,
@@ -468,6 +485,16 @@ function normalizeJobToEgypt(
     ? Math.max(safeSalaryMin, Number(rawData.salaryMax))
     : safeSalaryMin;
 
+  const cleanShareUrl = sanitizeShareImageUrl(rawData.shareImageUrl);
+  const safeShareWidth =
+    typeof rawData.shareImageWidth === 'number' && Number.isFinite(rawData.shareImageWidth)
+      ? Math.max(0, Math.min(6000, Math.round(rawData.shareImageWidth)))
+      : 0;
+  const safeShareHeight =
+    typeof rawData.shareImageHeight === 'number' && Number.isFinite(rawData.shareImageHeight)
+      ? Math.max(0, Math.min(6000, Math.round(rawData.shareImageHeight)))
+      : 0;
+
   return {
     ...rawData,
     id: docId,
@@ -481,6 +508,11 @@ function normalizeJobToEgypt(
     salaryMax: safeSalaryMax,
     country: 'EG',
     salaryCurrency: !rawData.salaryCurrency || rawData.salaryCurrency === 'USD' ? 'L.E.' : String(rawData.salaryCurrency),
+    includeMonthlyPackage: rawData.includeMonthlyPackage !== false,
+    shareImageMode: normalizeShareImageMode(rawData.shareImageMode),
+    shareImageUrl: cleanShareUrl,
+    shareImageWidth: safeShareWidth,
+    shareImageHeight: safeShareHeight,
     requiredCerts: catalogMatch?.requiredCerts ?? [],
     description: rawData.description ?? catalogMatch?.description,
     requirements: rawData.requirements ?? catalogMatch?.requirements,
@@ -528,6 +560,73 @@ export async function fetchPublishedJobs(): Promise<JobDoc[]> {
     }
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function fetchJobBySlugOrId(
+  slugOrId: string,
+  campaignJobId?: string | null
+): Promise<JobDoc | null> {
+  const cleanTarget = (slugOrId || '').trim();
+  const cleanCampaignId = (campaignJobId || '').trim();
+  if (!cleanTarget && !cleanCampaignId) return null;
+
+  const catalogById = new Map<string, JobDoc>(
+    SEED_JOBS.map((item) => [item.id, seedToJobDoc(item)])
+  );
+
+  // 1. Check catalog entries first
+  const catalogMatch = SEED_JOBS.find(
+    (s) =>
+      (cleanTarget && (s.slug === cleanTarget || s.id === cleanTarget)) ||
+      (cleanCampaignId && s.id === cleanCampaignId)
+  );
+  if (catalogMatch) {
+    return seedToJobDoc(catalogMatch);
+  }
+
+  // 2. Try direct Firestore document get by campaign ID or target ID
+  const candidateIds = Array.from(
+    new Set(
+      [cleanCampaignId, cleanTarget]
+        .filter(Boolean)
+        .filter((v) => /^[a-zA-Z0-9_-]{1,128}$/.test(v))
+    )
+  );
+
+  for (const id of candidateIds) {
+    try {
+      const snap = await getDoc(doc(db, 'jobs', id));
+      if (snap.exists()) {
+        const data = snap.data() as Omit<JobDoc, 'source' | 'requiredCerts'>;
+        const normalized = normalizeJobToEgypt(data, snap.id, catalogById.get(snap.id));
+        if (normalized) return normalized;
+      }
+    } catch {
+      // Unauthenticated guests cannot read non-PUBLISHED docs; continue gracefully
+    }
+  }
+
+  // 3. Query published jobs by exact slug
+  if (cleanTarget) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'jobs'),
+          where('status', '==', 'PUBLISHED'),
+          where('slug', '==', cleanTarget)
+        )
+      );
+      for (const docSnap of snap.docs) {
+        const data = docSnap.data() as Omit<JobDoc, 'source' | 'requiredCerts'>;
+        const normalized = normalizeJobToEgypt(data, docSnap.id, catalogById.get(docSnap.id));
+        if (normalized) return normalized;
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  }
+
+  return null;
 }
 
 export async function fetchEmployerJobs(ownerUid: string): Promise<JobDoc[]> {
@@ -583,6 +682,16 @@ export async function saveEmployerJob(
   const cleanCompanyUrl = sanitizeCompanyUrl(input.companyUrl).slice(0, 300);
   const cleanDeadline = input.deadline.trim().slice(0, 40);
   const cleanScreening = input.screeningQuestion.trim().slice(0, 240);
+  const includeMonthlyPackage = input.includeMonthlyPackage !== false;
+  const shareImageMode = normalizeShareImageMode(input.shareImageMode);
+  const cleanShareImageUrl =
+    shareImageMode === 'CUSTOM_IMAGE' ? sanitizeShareImageUrl(input.shareImageUrl) : '';
+  const cleanShareImageWidth = cleanShareImageUrl
+    ? Math.max(0, Math.min(6000, Math.round(Number(input.shareImageWidth) || 0)))
+    : 0;
+  const cleanShareImageHeight = cleanShareImageUrl
+    ? Math.max(0, Math.min(6000, Math.round(Number(input.shareImageHeight) || 0)))
+    : 0;
 
   try {
     const ref = doc(db, 'jobs', jobId);
@@ -604,6 +713,7 @@ export async function saveEmployerJob(
         salaryMin,
         salaryMax,
         salaryCurrency: cleanCurrency,
+        includeMonthlyPackage,
         accommodationProvided: Boolean(input.accommodationProvided),
         transportProvided: Boolean(input.transportProvided),
         isUrgent: Boolean(input.isUrgent),
@@ -616,6 +726,10 @@ export async function saveEmployerJob(
         openings,
         deadline: cleanDeadline,
         screeningQuestion: cleanScreening,
+        shareImageMode,
+        shareImageUrl: cleanShareImageUrl,
+        shareImageWidth: cleanShareImageWidth,
+        shareImageHeight: cleanShareImageHeight,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -640,6 +754,7 @@ export async function saveEmployerJob(
         salaryMin,
         salaryMax,
         salaryCurrency: cleanCurrency,
+        includeMonthlyPackage,
         accommodationProvided: Boolean(input.accommodationProvided),
         transportProvided: Boolean(input.transportProvided),
         isUrgent: Boolean(input.isUrgent),
@@ -652,6 +767,10 @@ export async function saveEmployerJob(
         openings,
         deadline: cleanDeadline,
         screeningQuestion: cleanScreening,
+        shareImageMode,
+        shareImageUrl: cleanShareImageUrl,
+        shareImageWidth: cleanShareImageWidth,
+        shareImageHeight: cleanShareImageHeight,
         source: 'firestore',
       };
     }
@@ -665,6 +784,7 @@ export async function saveEmployerJob(
       experienceLevel: input.experienceLevel,
       salaryMin,
       salaryMax,
+      includeMonthlyPackage,
       accommodationProvided: Boolean(input.accommodationProvided),
       transportProvided: Boolean(input.transportProvided),
       isUrgent: Boolean(input.isUrgent),
@@ -677,6 +797,10 @@ export async function saveEmployerJob(
       openings,
       deadline: cleanDeadline,
       screeningQuestion: cleanScreening,
+      shareImageMode,
+      shareImageUrl: cleanShareImageUrl,
+      shareImageWidth: cleanShareImageWidth,
+      shareImageHeight: cleanShareImageHeight,
       updatedAt: serverTimestamp(),
     });
     void recordUserActivity({
@@ -697,6 +821,7 @@ export async function saveEmployerJob(
       experienceLevel: input.experienceLevel,
       salaryMin,
       salaryMax,
+      includeMonthlyPackage,
       accommodationProvided: Boolean(input.accommodationProvided),
       transportProvided: Boolean(input.transportProvided),
       isUrgent: Boolean(input.isUrgent),
@@ -709,10 +834,42 @@ export async function saveEmployerJob(
       openings,
       deadline: cleanDeadline,
       screeningQuestion: cleanScreening,
+      shareImageMode,
+      shareImageUrl: cleanShareImageUrl,
+      shareImageWidth: cleanShareImageWidth,
+      shareImageHeight: cleanShareImageHeight,
       source: 'firestore',
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateJobShareMedia(
+  jobId: string,
+  params: {
+    shareImageMode: ShareImageMode;
+    shareImageUrl: string;
+    shareImageWidth?: number;
+    shareImageHeight?: number;
+  }
+): Promise<void> {
+  const path = `jobs/${jobId}`;
+  const mode = normalizeShareImageMode(params.shareImageMode);
+  const url = mode === 'CUSTOM_IMAGE' ? sanitizeShareImageUrl(params.shareImageUrl) : '';
+  const width = url ? Math.max(0, Math.min(6000, Math.round(Number(params.shareImageWidth) || 0))) : 0;
+  const height = url ? Math.max(0, Math.min(6000, Math.round(Number(params.shareImageHeight) || 0))) : 0;
+
+  try {
+    await updateDoc(doc(db, 'jobs', jobId), {
+      shareImageMode: mode,
+      shareImageUrl: url,
+      shareImageWidth: width,
+      shareImageHeight: height,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1014,6 +1171,7 @@ export async function saveJobBookmark(
     salaryMin,
     salaryMax,
     salaryCurrency: cleanCurrency,
+    includeMonthlyPackage: job.includeMonthlyPackage !== false,
     ...(cleanNotice ? { noticePeriod: cleanNotice } : {}),
     ...(cleanNote ? { note: cleanNote } : {}),
   };

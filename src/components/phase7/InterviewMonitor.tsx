@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
   Users,
@@ -42,6 +43,7 @@ import {
 } from '../../lib/jobsFirestore';
 import {
   buildInterviewInputFromExtractedResume,
+  buildInterviewJobTitleOptions,
   computeInterviewStatusDistribution,
   createBulkInterviewMonitorsFromExtractions,
   createManualInterviewMonitor,
@@ -100,6 +102,7 @@ interface InterviewMonitorProps {
   lang: Lang;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: () => void;
+  onManageJobTitles?: () => void;
 }
 
 const EMPTY_FORM: InterviewMonitorInput = {
@@ -170,9 +173,11 @@ function StatusDistributionTooltip({
 function InterviewMonitorInner({
   lang,
   onPushToast,
+  onManageJobTitles,
 }: {
   lang: Lang;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
+  onManageJobTitles?: () => void;
 }) {
   const { user, isAdmin } = useAuth();
   const { dropdowns } = useSiteConfig();
@@ -223,21 +228,15 @@ function InterviewMonitorInner({
   const [bulkPreferExtractedJobTitle, setBulkPreferExtractedJobTitle] = useState(true);
   const [bulkSkipDuplicates, setBulkSkipDuplicates] = useState(true);
 
-  const jobOptions = useMemo(() => {
-    const seenTitle = new Set<string>();
-    const options: Array<{ id: string; title: string; location: string }> = [];
-    for (const j of jobs) {
-      const normalized = j.title.trim();
-      if (!normalized || seenTitle.has(normalized.toLowerCase())) continue;
-      seenTitle.add(normalized.toLowerCase());
-      options.push({
-        id: j.id,
-        title: normalized,
-        location: j.siteLocation,
-      });
-    }
-    return options.sort((a, b) => a.title.localeCompare(b.title));
-  }, [jobs]);
+  const jobOptions = useMemo(
+    () =>
+      buildInterviewJobTitleOptions({
+        cmsJobTitles: dropdowns.interviewJobTitles,
+        jobs,
+        lang,
+      }),
+    [dropdowns.interviewJobTitles, jobs, lang]
+  );
 
   const loadMonitorData = useCallback(
     async (runBackfill = true) => {
@@ -373,7 +372,7 @@ function InterviewMonitorInner({
       ...EMPTY_FORM,
       jobId: defaultJob?.id ?? '',
       jobTitle: defaultJob?.title ?? '',
-      categorySlug: matchedJobObj?.categorySlug ?? '',
+      categorySlug: matchedJobObj?.categorySlug ?? defaultJob?.categorySlug ?? '',
       area: defaultJob?.location ?? '',
     });
     setShowSalaryAndNotes(false);
@@ -678,12 +677,21 @@ function InterviewMonitorInner({
   }, [monitors]);
 
   const distinctJobTitles = useMemo(() => {
-    const set = new Set<string>();
-    monitors.forEach((m) => {
-      if (m.jobTitle) set.add(m.jobTitle);
+    const titleMap = new Map<string, string>();
+    jobOptions.forEach((opt) => {
+      const clean = opt.title.trim();
+      if (clean && !titleMap.has(clean.toLowerCase())) {
+        titleMap.set(clean.toLowerCase(), clean);
+      }
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [monitors]);
+    monitors.forEach((m) => {
+      const clean = (m.jobTitle || '').trim();
+      if (clean && !titleMap.has(clean.toLowerCase())) {
+        titleMap.set(clean.toLowerCase(), clean);
+      }
+    });
+    return Array.from(titleMap.values()).sort((a, b) => a.localeCompare(b));
+  }, [jobOptions, monitors]);
 
   const filteredMonitors = useMemo(
     () =>
@@ -774,10 +782,11 @@ function InterviewMonitorInner({
         id: form.jobId || 'custom',
         title: form.jobTitle.trim(),
         location: form.area,
+        categorySlug: form.categorySlug,
       });
     }
     return list;
-  }, [jobOptions, form.jobTitle, form.jobId, form.area]);
+  }, [jobOptions, form.jobTitle, form.jobId, form.area, form.categorySlug]);
 
   const filteredBankRows = useMemo(
     () =>
@@ -1181,17 +1190,37 @@ function InterviewMonitorInner({
                   ? 'Date range uses scheduled interview date (or application date if unscheduled).'
                   : 'يستخدم نطاق التاريخ موعد المقابلة المحدد (أو تاريخ التقديم إذا لم يُحدد بعد).'}
               </span>
-              {hasActiveFilters && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleResetFilters}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{lang === 'en' ? 'Reset Filters' : 'إعادة تعيين التصفية'}</span>
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {isAdmin && onManageJobTitles && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onManageJobTitles}
+                    title={
+                      lang === 'en'
+                        ? 'Add, edit, or delete Job Titles via Admin & CMS Dropdown Lists'
+                        : 'إضافة أو تعديل أو حذف المسميات الوظيفية من لوحة الإدارة و CMS'
+                    }
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span>
+                      {lang === 'en' ? 'Manage Job Titles (Admin & CMS)' : 'إدارة المسميات الوظيفية (الإدارة و CMS)'}
+                    </span>
+                  </Button>
+                )}
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleResetFilters}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{lang === 'en' ? 'Reset Filters' : 'إعادة تعيين التصفية'}</span>
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1981,11 +2010,26 @@ function InterviewMonitorInner({
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5 sm:col-span-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label htmlFor="mon-bulk-job-title">
-                          {lang === 'en'
-                            ? 'Target / Fallback Job Title *'
-                            : 'المسمى الوظيفي المستهدف / الافتراضي *'}
-                        </Label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Label htmlFor="mon-bulk-job-title">
+                            {lang === 'en'
+                              ? 'Target / Fallback Job Title *'
+                              : 'المسمى الوظيفي المستهدف / الافتراضي *'}
+                          </Label>
+                          {isAdmin && onManageJobTitles && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModalOpen(false);
+                                onManageJobTitles();
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                            >
+                              <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                              <span>{lang === 'en' ? 'Edit in Admin & CMS' : 'تعديل من الإدارة و CMS'}</span>
+                            </button>
+                          )}
+                        </div>
                         <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
                           <input
                             type="checkbox"
@@ -2010,6 +2054,13 @@ function InterviewMonitorInner({
                             ...p,
                             jobTitle: nextTitle,
                             jobId: matched?.id ?? p.jobId,
+                            categorySlug:
+                              matched?.categorySlug ||
+                              resolveCategorySlugForMonitor(
+                                { jobId: matched?.id ?? p.jobId, jobTitle: nextTitle },
+                                jobs,
+                                categoryMetaOptions
+                              ),
                             area: matched?.location || p.area,
                           }));
                         }}
@@ -2159,9 +2210,24 @@ function InterviewMonitorInner({
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="mon-job-title">
-                      {lang === 'en' ? 'Job Title *' : 'المسمى الوظيفي *'}
-                    </Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="mon-job-title">
+                        {lang === 'en' ? 'Job Title *' : 'المسمى الوظيفي *'}
+                      </Label>
+                      {isAdmin && onManageJobTitles && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalOpen(false);
+                            onManageJobTitles();
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                          <span>{lang === 'en' ? 'Manage via Admin & CMS' : 'إدارة من الإدارة و CMS'}</span>
+                        </button>
+                      )}
+                    </div>
                     <Select
                       id="mon-job-title"
                       value={form.jobTitle}
@@ -2177,6 +2243,7 @@ function InterviewMonitorInner({
                           jobId: matched?.id ?? p.jobId,
                           categorySlug:
                             matchedJobObj?.categorySlug ||
+                            matched?.categorySlug ||
                             resolveCategorySlugForMonitor(
                               { jobId: matched?.id ?? p.jobId, jobTitle: nextTitle },
                               jobs,
@@ -2539,7 +2606,11 @@ export function InterviewMonitor(props: InterviewMonitorProps) {
         allowedRoles={['EMPLOYER', 'ADMIN']}
         onRequestAuth={props.onJumpToAuth}
       >
-        <InterviewMonitorInner lang={props.lang} onPushToast={props.onPushToast} />
+        <InterviewMonitorInner
+          lang={props.lang}
+          onPushToast={props.onPushToast}
+          onManageJobTitles={props.onManageJobTitles}
+        />
       </ProtectedRoute>
     </section>
   );

@@ -27,7 +27,8 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
-import { extractUrlUtmSource } from '../../lib/socialShare';
+import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { dispatchOpenSharedJob, extractUrlUtmSource } from '../../lib/socialShare';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { Input, Label, Select, Textarea } from '../ui/form-controls';
@@ -44,6 +45,9 @@ interface JobDetailAndApplyProps {
   onApplicationSubmitted: (app: JobApplicationDoc) => void;
   onToggleSave?: (job: JobDoc) => void;
   onOpenCareerHub?: () => void;
+  onJumpToAuth?: () => void;
+  hideSocialShareStudio?: boolean;
+  showSharedPageLink?: boolean;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onShareLogged?: () => void;
 }
@@ -66,6 +70,9 @@ export function JobDetailAndApply({
   onApplicationSubmitted,
   onToggleSave,
   onOpenCareerHub,
+  onJumpToAuth,
+  hideSocialShareStudio = false,
+  showSharedPageLink = true,
   onPushToast,
   onShareLogged,
 }: JobDetailAndApplyProps) {
@@ -118,16 +125,20 @@ export function JobDetailAndApply({
           addressCountry: job.country,
         },
       },
-      baseSalary: {
-        '@type': 'MonetaryAmount',
-        currency: job.salaryCurrency,
-        value: {
-          '@type': 'QuantitativeValue',
-          minValue: job.salaryMin,
-          maxValue: job.salaryMax,
-          unitText: 'MONTH',
-        },
-      },
+      ...(job.includeMonthlyPackage !== false
+        ? {
+            baseSalary: {
+              '@type': 'MonetaryAmount',
+              currency: job.salaryCurrency,
+              value: {
+                '@type': 'QuantitativeValue',
+                minValue: job.salaryMin,
+                maxValue: job.salaryMax,
+                unitText: 'MONTH',
+              },
+            },
+          }
+        : {}),
     };
   }, [job, structuredDetails]);
 
@@ -136,7 +147,7 @@ export function JobDetailAndApply({
     if (!job || !jobJsonLd) return;
 
     const ogTitle = `${job.title} — ${job.companyName} | BuildHire`;
-    const ogDesc = `${job.siteLocation}, Egypt · ${job.salaryMin.toLocaleString()}–${job.salaryMax.toLocaleString()} ${job.salaryCurrency}/mo`;
+    const ogDesc = `${job.siteLocation}, Egypt · ${formatPackageDisclosureLabel(job, 'en', 'full')}`;
 
     const setMeta = (selector: string, content: string) => {
       const el = document.querySelector(selector);
@@ -158,7 +169,7 @@ export function JobDetailAndApply({
   useEffect(() => {
     setApplyError(null);
     if (job) {
-      setExpectedSalary(String(job.salaryMin));
+      setExpectedSalary(job.includeMonthlyPackage === false ? '' : String(job.salaryMin));
     }
   }, [job]);
 
@@ -248,7 +259,8 @@ export function JobDetailAndApply({
         applicantPhone,
         applicantSpecialization: userDoc?.specialization || 'SITE_ENGINEERING',
         coverNote,
-        expectedSalary: Number(expectedSalary) || job.salaryMin,
+        expectedSalary:
+          Number(expectedSalary) || (job.includeMonthlyPackage === false ? 0 : job.salaryMin),
         screeningAnswer,
         utmSource: detectedUtmSource,
         ...(selectedResume
@@ -325,6 +337,16 @@ export function JobDetailAndApply({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {showSharedPageLink && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => dispatchOpenSharedJob(job.slug || job.id, job.id)}
+                >
+                  <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>{lang === 'en' ? 'Shared Job Page' : 'صفحة الوظيفة المستقلة'}</span>
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -594,23 +616,39 @@ export function JobDetailAndApply({
                 )}
 
                 {/* Sticky Apply CTA Bar (compact <= 56px height) */}
-                <div className="sticky bottom-3 z-20 flex items-center justify-between gap-3 rounded-lg border border-border bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur-xs">
+                <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur-xs">
                   <div className="min-w-0">
                     <p className="truncate text-xs font-semibold text-foreground">{job.title}</p>
                     <p className="truncate text-[11px] text-muted-foreground">{job.companyName}</p>
                   </div>
-                  <Button type="submit" size="sm" disabled={submitting}>
-                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {submitting
-                        ? lang === 'en'
-                          ? 'Submitting...'
-                          : 'جاري الإرسال...'
-                        : lang === 'en'
-                          ? 'Submit Application'
-                          : 'إرسال الطلب'}
-                    </span>
-                  </Button>
+                  {!user || !user.emailVerified ? (
+                    onJumpToAuth ? (
+                      <Button type="button" size="sm" onClick={onJumpToAuth}>
+                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {lang === 'en' ? 'Sign In / Register to Apply' : 'سجّل الدخول للتقديم'}
+                        </span>
+                      </Button>
+                    ) : (
+                      <Button type="submit" size="sm" disabled={submitting}>
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Submit Application' : 'إرسال الطلب'}</span>
+                      </Button>
+                    )
+                  ) : (
+                    <Button type="submit" size="sm" disabled={submitting}>
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {submitting
+                          ? lang === 'en'
+                            ? 'Submitting...'
+                            : 'جاري الإرسال...'
+                          : lang === 'en'
+                            ? 'Submit Application'
+                            : 'إرسال الطلب'}
+                      </span>
+                    </Button>
+                  )}
                 </div>
               </form>
             )}
@@ -619,12 +657,14 @@ export function JobDetailAndApply({
       </Card>
 
       {/* Social Sharing + 1080x1080 / 1080x1920 Branded Card Generator */}
-      <SocialShareStudio
-        lang={lang}
-        job={job}
-        onPushToast={onPushToast}
-        onShareLogged={onShareLogged}
-      />
+      {!hideSocialShareStudio && (
+        <SocialShareStudio
+          lang={lang}
+          job={job}
+          onPushToast={onPushToast}
+          onShareLogged={onShareLogged}
+        />
+      )}
 
       {/* Candidate Application Tracker */}
       {myApplications.length > 0 && (

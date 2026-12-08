@@ -9,7 +9,7 @@ export interface QuickApplyInitialState {
 }
 
 export function deriveQuickApplyDefaults(params: {
-  job: Pick<JobDoc, 'title' | 'salaryMin'>;
+  job: Pick<JobDoc, 'title' | 'salaryMin' | 'includeMonthlyPackage'>;
   seekerProfile: Pick<
     SeekerProfileDoc,
     'defaultExpectedSalary' | 'defaultCoverPitch' | 'headline' | 'yearsExperience'
@@ -20,7 +20,9 @@ export function deriveQuickApplyDefaults(params: {
   const expected =
     params.seekerProfile?.defaultExpectedSalary && params.seekerProfile.defaultExpectedSalary > 0
       ? String(Math.round(params.seekerProfile.defaultExpectedSalary))
-      : String(Math.max(0, Math.round(params.job.salaryMin || 0)));
+      : params.job.includeMonthlyPackage === false
+        ? ''
+        : String(Math.max(0, Math.round(params.job.salaryMin || 0)));
 
   const pitch = (params.seekerProfile?.defaultCoverPitch || '').trim();
   const headline = (params.seekerProfile?.headline || '').trim();

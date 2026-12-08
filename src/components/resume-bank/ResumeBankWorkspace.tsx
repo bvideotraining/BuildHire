@@ -24,6 +24,7 @@ import {
   deleteEmployerManualResume,
   deleteResumeBankExtractionRow,
   extractResumeAndSaveRow,
+  saveManualResumeBankExtractionRow,
   subscribeAllSeekerResumes,
   subscribeEmployerBankResumes,
   subscribeResumeBankExtractions,
@@ -72,6 +73,7 @@ import {
   RESUME_BANK_CLAUDE_EFFORT,
   RESUME_BANK_CLAUDE_MODEL,
   type ResumeBankEditableField,
+  type ResumeBankExtractionFields,
   type ResumeBankExtractionRow,
   type ResumeBankSourceSection,
 } from '../../lib/resumeBankSheet';
@@ -86,7 +88,7 @@ import { Button } from '../ui/button';
 import { EmptyState, Skeleton, type ToastItem } from '../ui/feedback-data';
 import { Checkbox, Input, Label, Select } from '../ui/form-controls';
 import { EmployerMetadataInlineEditor } from './EmployerMetadataInlineEditor';
-import { ResumeBankSpreadsheet } from './ResumeBankSpreadsheet';
+import { ResumeBankSpreadsheet, type FailedExtractionRecord } from './ResumeBankSpreadsheet';
 import { ResumeViewerModal } from './ResumeViewerModal';
 
 interface BatchQueueItem {
@@ -336,6 +338,8 @@ function ResumeBankInner({
   } | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deletingEmployerId, setDeletingEmployerId] = useState<string | null>(null);
+  const [failedExtractions, setFailedExtractions] = useState<FailedExtractionRecord[]>([]);
+  const [requestedManualResumeId, setRequestedManualResumeId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!highlightedEmployerId) return;
@@ -419,6 +423,11 @@ function ResumeBankInner({
   const extractedRowBySourceId = useMemo(
     () => new Map(extractedRows.map((r) => [r.sourceResumeId, r])),
     [extractedRows]
+  );
+
+  const activeFailedExtractions = useMemo(
+    () => failedExtractions.filter((f) => !extractedSourceIdSet.has(f.id)),
+    [failedExtractions, extractedSourceIdSet]
   );
 
   const filteredSeekerResumes = useMemo(() => {
@@ -876,15 +885,31 @@ function ResumeBankInner({
     }
   };
 
+  const recordFailedExtraction = (record: FailedExtractionRecord) => {
+    setFailedExtractions((prev) => [
+      record,
+      ...prev.filter((item) => item.id !== record.id),
+    ]);
+  };
+
+  const clearFailedExtraction = (resumeId: string) => {
+    setFailedExtractions((prev) => prev.filter((item) => item.id !== resumeId));
+  };
+
   const executeSingleExtraction = async (
     item: ResumeBankDocumentItem,
     options?: { targetRowId?: string; createSeparateRow?: boolean }
   ) => {
     if (!user?.uid) return;
     setExtractingId(item.resume.id);
+    const section: ResumeBankSourceSection =
+      item.kind === 'SEEKER' ? 'SEEKER_RESUMES' : 'EMPLOYER_UPLOADS';
+    const candidateLabel =
+      item.kind === 'SEEKER'
+        ? item.resume.fullName || item.resume.versionName || item.resume.fileName
+        : item.resume.candidateNameHint || item.resume.fileName;
+
     try {
-      const section: ResumeBankSourceSection =
-        item.kind === 'SEEKER' ? 'SEEKER_RESUMES' : 'EMPLOYER_UPLOADS';
       const saved = await extractResumeAndSaveRow({
         sourceSection: section,
         sourceResume: item.resume,
@@ -893,6 +918,7 @@ function ResumeBankInner({
         targetRowId: options?.targetRowId,
         createSeparateRow: options?.createSeparateRow,
       });
+      clearFailedExtraction(item.resume.id);
       setPendingDuplicateExtract(null);
       onPushToast({
         tone: 'success',
@@ -900,10 +926,23 @@ function ResumeBankInner({
         message: `${saved.applicantName || saved.sourceFileName} · ${saved.aiModel} (${saved.aiEffort})`,
       });
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Unable to extract resume.';
+      recordFailedExtraction({
+        id: item.resume.id,
+        sourceSection: section,
+        sourceResume: item.resume,
+        candidateLabel,
+        fileName: item.resume.fileName,
+        errorMessage,
+        failedAt: Date.now(),
+      });
       onPushToast({
         tone: 'warning',
         title: lang === 'en' ? 'Extraction failed' : 'فشل استخراج البيانات',
-        message: err instanceof Error ? err.message : 'Unable to extract resume.',
+        message:
+          lang === 'en'
+            ? `${errorMessage} — You can now add this resume's data manually in Extracted Candidate Data Sheet below.`
+            : `${errorMessage} — يمكنك الآن إضافة بيانات هذه السيرة يدوياً في جدول البيانات المستخرجة أدناه.`,
       });
     } finally {
       setExtractingId((curr) => (curr === item.resume.id ? null : curr));
@@ -956,6 +995,7 @@ function ResumeBankInner({
           actorUid: user.uid,
           providerPref: 'auto',
         });
+        clearFailedExtraction(queueItem.id);
         successCount += 1;
         setBatchQueue((prev) =>
           prev.map((q) => (q.id === queueItem.id ? { ...q, status: 'done' } : q))
@@ -964,6 +1004,15 @@ function ResumeBankInner({
         failCount += 1;
         const msg = err instanceof Error ? err.message : 'Unable to extract resume.';
         if (!firstError) firstError = msg;
+        recordFailedExtraction({
+          id: queueItem.id,
+          sourceSection: queueItem.section,
+          sourceResume: queueItem.sourceResume,
+          candidateLabel: queueItem.label,
+          fileName: queueItem.fileName,
+          errorMessage: msg,
+          failedAt: Date.now(),
+        });
         setBatchQueue((prev) =>
           prev.map((q) =>
             q.id === queueItem.id ? { ...q, status: 'error', errorMessage: msg } : q
@@ -984,8 +1033,8 @@ function ResumeBankInner({
       message:
         failCount > 0
           ? lang === 'en'
-            ? `${failCount} failed — click "Retry Failed" in the queue panel${firstError ? ` (${firstError})` : '.'}`
-            : `تعذر استخراج ${failCount} ملف — اضغط "إعادة محاولة الفاشل" في لوحة الانتظار.`
+            ? `${failCount} failed — retry or add them manually inside Extracted Candidate Data Sheet below${firstError ? ` (${firstError})` : '.'}`
+            : `تعذر استخراج ${failCount} ملف — أعد المحاولة أو أضف بياناتها يدوياً في جدول البيانات المستخرجة أدناه.`
           : lang === 'en'
             ? 'Rows saved in the Google Sheets table below.'
             : 'تم حفظ الصفوف في الجدول التفاعلي أدناه.',
@@ -1132,6 +1181,38 @@ function ResumeBankInner({
         title: lang === 'en' ? 'Delete failed' : 'تعذر الحذف',
         message: err instanceof Error ? err.message : 'Could not delete extracted row.',
       });
+    }
+  };
+
+  const handleSaveManualSheetRow = async (params: {
+    sourceSection: ResumeBankSourceSection;
+    sourceResume: ResumeVersionDoc | EmployerResumeDoc;
+    fields: Partial<ResumeBankExtractionFields>;
+  }) => {
+    if (!user?.uid) return;
+    try {
+      const saved = await saveManualResumeBankExtractionRow({
+        sourceSection: params.sourceSection,
+        sourceResume: params.sourceResume,
+        fields: params.fields,
+        actorUid: user.uid,
+      });
+      clearFailedExtraction(params.sourceResume.id);
+      onPushToast({
+        tone: 'success',
+        title:
+          lang === 'en'
+            ? 'Manual candidate row saved to sheet'
+            : 'تم حفظ بيانات المرشح يدوياً في الجدول',
+        message: saved.applicantName || saved.sourceFileName,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Could not save manual row' : 'تعذر حفظ الصف اليدوي',
+        message: err instanceof Error ? err.message : 'Failed to save manual entry.',
+      });
+      throw err;
     }
   };
 
@@ -1293,34 +1374,54 @@ function ResumeBankInner({
                     <div className="truncate font-medium text-foreground">{item.label}</div>
                     <div className="truncate text-[11px] text-muted-foreground">{item.fileName}</div>
                   </div>
-                  <span
-                    className={`shrink-0 whitespace-nowrap font-mono text-[11px] font-medium ${
-                      item.status === 'done'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : item.status === 'error'
-                          ? 'text-red-600 dark:text-red-400'
-                          : item.status === 'extracting'
-                            ? 'text-primary'
-                            : 'text-muted-foreground'
-                    }`}
-                    title={item.errorMessage || ''}
-                  >
-                    {item.status === 'done'
-                      ? lang === 'en'
-                        ? 'Done'
-                        : 'تم'
-                      : item.status === 'error'
+                  <div className="flex items-center gap-2 shrink-0">
+                    {item.status === 'error' && !extractedSourceIdSet.has(item.id) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setRequestedManualResumeId(item.id);
+                          window.requestAnimationFrame(() => {
+                            document
+                              .getElementById('resume-bank-sheet')
+                              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          });
+                        }}
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Add Manually' : 'إضافة يدوياً'}</span>
+                      </Button>
+                    )}
+                    <span
+                      className={`shrink-0 whitespace-nowrap font-mono text-[11px] font-medium ${
+                        item.status === 'done'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : item.status === 'error'
+                            ? 'text-red-600 dark:text-red-400'
+                            : item.status === 'extracting'
+                              ? 'text-primary'
+                              : 'text-muted-foreground'
+                      }`}
+                      title={item.errorMessage || ''}
+                    >
+                      {item.status === 'done'
                         ? lang === 'en'
-                          ? 'Failed'
-                          : 'فشل'
-                        : item.status === 'extracting'
+                          ? 'Done'
+                          : 'تم'
+                        : item.status === 'error'
                           ? lang === 'en'
-                            ? 'Extracting...'
-                            : 'جاري...'
-                          : lang === 'en'
-                            ? 'Queued'
-                            : 'في الانتظار'}
-                  </span>
+                            ? 'Failed'
+                            : 'فشل'
+                          : item.status === 'extracting'
+                            ? lang === 'en'
+                              ? 'Extracting...'
+                              : 'جاري...'
+                            : lang === 'en'
+                              ? 'Queued'
+                              : 'في الانتظار'}
+                    </span>
+                  </div>
                 </div>
               ))}
             </div>
@@ -2901,6 +3002,18 @@ function ResumeBankInner({
         canDeleteRow={(row) => isAdmin || row.extractedByUid === user?.uid}
         onUpdateCell={handleUpdateSheetCell}
         onDeleteRow={handleDeleteSheetRow}
+        failedExtractions={activeFailedExtractions}
+        requestedManualResumeId={requestedManualResumeId}
+        onClearRequestedManual={() => setRequestedManualResumeId(null)}
+        onSaveManualRow={handleSaveManualSheetRow}
+        onDismissFailedExtraction={clearFailedExtraction}
+        onViewFailedResume={(record) =>
+          setViewerItem(
+            record.sourceSection === 'SEEKER_RESUMES'
+              ? { kind: 'SEEKER', resume: record.sourceResume as ResumeVersionDoc }
+              : { kind: 'EMPLOYER', resume: record.sourceResume as EmployerResumeDoc }
+          )
+        }
         onNotify={onPushToast}
         onExportComplete={(filename, count) =>
           onPushToast({

@@ -180,6 +180,7 @@
         "salaryMin": { "type": "number" },
         "salaryMax": { "type": "number" },
         "salaryCurrency": { "type": "string", "minLength": 3, "maxLength": 6 },
+        "includeMonthlyPackage": { "type": "boolean" },
         "accommodationProvided": { "type": "boolean" },
         "transportProvided": { "type": "boolean" },
         "isUrgent": { "type": "boolean" },
@@ -192,6 +193,10 @@
         "openings": { "type": "number" },
         "deadline": { "type": "string", "maxLength": 40 },
         "screeningQuestion": { "type": "string", "maxLength": 240 },
+        "shareImageMode": { "type": "string", "enum": ["QR_CODE", "CUSTOM_IMAGE"] },
+        "shareImageUrl": { "type": "string", "maxLength": 250000 },
+        "shareImageWidth": { "type": "integer", "minimum": 0, "maximum": 6000 },
+        "shareImageHeight": { "type": "integer", "minimum": 0, "maximum": 6000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -316,6 +321,7 @@
         "salaryMin": { "type": "number" },
         "salaryMax": { "type": "number" },
         "salaryCurrency": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "includeMonthlyPackage": { "type": "boolean" },
         "noticePeriod": { "type": "string", "maxLength": 80 },
         "note": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -948,10 +954,11 @@
     },
     "SiteConfig": {
       "title": "SiteConfig",
-      "description": "Public site branding, logo, colors, navigation menus, blog layout, and dropdown list catalogs managed by admins.",
+      "description": "Public site branding, logo, colors, navigation menus, blog layout, and dropdown list catalogs (including Interview Monitor job titles) managed by admins.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "enum": ["branding", "menus", "blog", "dropdowns"] },
+        "interviewJobTitles": { "type": "array", "description": "Editable Interview Monitor job titles dropdown options." },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

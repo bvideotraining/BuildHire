@@ -32,8 +32,10 @@ import {
   RESUME_BANK_CLAUDE_EFFORT,
   RESUME_BANK_CLAUDE_MODEL,
   RESUME_BANK_COLUMN_MAX_LEN,
+  sanitizeManualSheetFields,
   type ResumeBankAiProvider,
   type ResumeBankEditableField,
+  type ResumeBankExtractionFields,
   type ResumeBankExtractionRaw,
   type ResumeBankExtractionRow,
   type ResumeBankSourceSection,
@@ -669,6 +671,112 @@ export async function extractResumeAndSaveRow(params: {
 
 function sourceSectionCode(section: ResumeBankSourceSection): string {
   return section === 'SEEKER_RESUMES' ? 'skr' : 'emp';
+}
+
+export async function saveManualResumeBankExtractionRow(params: {
+  sourceSection: ResumeBankSourceSection;
+  sourceResume: ResumeVersionDoc | EmployerResumeDoc;
+  fields: Partial<ResumeBankExtractionFields>;
+  actorUid: string;
+}): Promise<ResumeBankExtractionRow> {
+  const cleanSourceResumeId = sanitizeId(params.sourceResume.id);
+  const deterministicId = sanitizeId(
+    `rbk_${sourceSectionCode(params.sourceSection)}_${cleanSourceResumeId}`
+  );
+  const cleanActorUid = sanitizeId(params.actorUid);
+
+  const existingSnap = await getDocs(
+    query(
+      collection(db, 'resumeBankExtractions'),
+      where('sourceResumeId', '==', cleanSourceResumeId)
+    )
+  ).catch(() => null);
+  let existingDocSnap = existingSnap?.docs[0] ?? null;
+  if (!existingDocSnap) {
+    const directSnap = await getDoc(doc(db, 'resumeBankExtractions', deterministicId)).catch(
+      () => null
+    );
+    if (directSnap && directSnap.exists()) {
+      existingDocSnap = directSnap;
+    }
+  }
+
+  const rowId = existingDocSnap ? existingDocSnap.id : deterministicId;
+  const existingExtractedByUid = existingDocSnap
+    ? (existingDocSnap.data() as ResumeBankExtractionFirestoreDoc).extractedByUid || cleanActorUid
+    : cleanActorUid;
+
+  const cleanFields = sanitizeManualSheetFields(params.fields);
+  const cleanSourceFileName = (params.sourceResume.fileName || 'candidate-cv.pdf')
+    .trim()
+    .slice(0, 180) || 'candidate-cv.pdf';
+
+  const row: ResumeBankExtractionRow = {
+    id: rowId,
+    sourceSection: params.sourceSection,
+    sourceResumeId: cleanSourceResumeId,
+    sourceFileName: cleanSourceFileName,
+    ...cleanFields,
+    aiProvider: 'manual',
+    aiModel: 'manual-entry',
+    aiEffort: 'manual',
+    extractedByUid: existingExtractedByUid,
+    updatedByUid: cleanActorUid,
+  };
+
+  const mutableFields: Omit<
+    ResumeBankExtractionFirestoreDoc,
+    'id' | 'extractedByUid' | 'createdAt' | 'updatedAt'
+  > = {
+    sourceSection: row.sourceSection,
+    sourceResumeId: row.sourceResumeId,
+    sourceFileName: row.sourceFileName,
+    applicantName: row.applicantName,
+    dateOfBirth: row.dateOfBirth,
+    age: row.age,
+    phoneNo: row.phoneNo,
+    addressArea: row.addressArea,
+    addressCity: row.addressCity,
+    educationDegree: row.educationDegree,
+    universityName: row.universityName,
+    major: row.major,
+    graduationYear: row.graduationYear,
+    courses: row.courses,
+    skillsLanguage: row.skillsLanguage,
+    skillsSoft: row.skillsSoft,
+    skillsSoftware: row.skillsSoftware,
+    skillsTechnical: row.skillsTechnical,
+    totalYearsExperience: row.totalYearsExperience,
+    latestJobTitle: row.latestJobTitle,
+    companyName: row.companyName,
+    startEndMonthYear: row.startEndMonthYear,
+    duties: row.duties,
+    achievements: row.achievements,
+    aiProvider: row.aiProvider,
+    aiModel: row.aiModel,
+    aiEffort: row.aiEffort,
+    updatedByUid: row.updatedByUid,
+  };
+
+  try {
+    if (existingDocSnap) {
+      await updateDoc(doc(db, 'resumeBankExtractions', rowId), {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'resumeBankExtractions', rowId), {
+        id: row.id,
+        extractedByUid: row.extractedByUid,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return row;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `resumeBankExtractions/${rowId}`);
+  }
 }
 
 export async function updateResumeBankCell(params: {

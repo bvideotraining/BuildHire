@@ -1,6 +1,9 @@
-import { AlertTriangle, Building2, MapPin } from 'lucide-react';
+import { AlertTriangle, Building2, ExternalLink, MapPin } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import type { JobDoc } from '../../lib/jobsFirestore';
+import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { dispatchOpenSharedJob } from '../../lib/socialShare';
+import { Button } from '../ui/button';
 import { StatusMarker } from '../ui/card';
 import { Dialog, type ToastItem } from '../ui/feedback-data';
 import { SocialShareStudio } from './SocialShareStudio';
@@ -11,6 +14,7 @@ interface ShareJobDialogProps {
   onClose: () => void;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onShareLogged?: () => void;
+  onJobUpdated?: (job: JobDoc) => void;
 }
 
 export function ShareJobDialog({
@@ -19,6 +23,7 @@ export function ShareJobDialog({
   onClose,
   onPushToast,
   onShareLogged,
+  onJobUpdated,
 }: ShareJobDialogProps) {
   return (
     <Dialog
@@ -36,8 +41,8 @@ export function ShareJobDialog({
       }
       description={
         lang === 'en'
-          ? 'Share this specific job posting across social networks with UTM tracking and a scannable QR card.'
-          : 'شارك هذا الإعلان الوظيفي عبر شبكات التواصل مع تتبع UTM وبطاقة رمز QR قابلة للمسح.'
+          ? 'Share this specific job posting across social networks with UTM tracking and a QR code or custom graphic.'
+          : 'شارك هذا الإعلان الوظيفي عبر شبكات التواصل مع تتبع UTM وبطاقة رمز QR أو صورة مخصصة.'
       }
     >
       {job && (
@@ -70,9 +75,29 @@ export function ShareJobDialog({
                 </span>
               </div>
             </div>
-            <p className="font-mono text-xs font-semibold tabular-nums text-foreground">
-              {job.salaryMin.toLocaleString()}–{job.salaryMax.toLocaleString()} {job.salaryCurrency}/mo
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p
+                className={
+                  job.includeMonthlyPackage === false
+                    ? 'text-xs font-medium text-muted-foreground'
+                    : 'font-mono text-xs font-semibold tabular-nums text-foreground'
+                }
+              >
+                {formatPackageDisclosureLabel(job, lang, 'full')}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  dispatchOpenSharedJob(job.slug || job.id, job.id);
+                  onClose();
+                }}
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span>{lang === 'en' ? 'Open Shared Page' : 'فتح صفحة المشاركة'}</span>
+              </Button>
+            </div>
           </div>
 
           {job.status !== 'PUBLISHED' && (
@@ -92,6 +117,7 @@ export function ShareJobDialog({
             embedded
             onPushToast={onPushToast}
             onShareLogged={onShareLogged}
+            onJobUpdated={onJobUpdated}
           />
         </div>
       )}

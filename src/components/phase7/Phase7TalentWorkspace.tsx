@@ -12,12 +12,14 @@ interface Phase7TalentWorkspaceProps {
   lang: Lang;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: () => void;
+  onManageJobTitles?: () => void;
 }
 
 export function Phase7TalentWorkspace({
   lang,
   onPushToast,
   onJumpToAuth,
+  onManageJobTitles,
 }: Phase7TalentWorkspaceProps) {
   const [activeThread, setActiveThread] = useState<MessageThreadDoc | null>(null);
 
@@ -159,6 +161,7 @@ export function Phase7TalentWorkspace({
             lang={lang}
             onPushToast={onPushToast}
             onJumpToAuth={onJumpToAuth}
+            onManageJobTitles={onManageJobTitles}
           />
         </section>
       </div>

@@ -145,6 +145,22 @@ test('matchesJobAlert filters by specialization, Egypt city, minimum salary, key
   assert.equal(allPublishedEgypt.length, 2);
   // Urgent job sorts first
   assert.equal(allPublishedEgypt[0].id, 'job-01');
+
+  // Undisclosed monthly package job does not match a minSalary alert
+  assert.equal(
+    matchesJobAlert(
+      { ...SAMPLE_JOBS[0], includeMonthlyPackage: false },
+      { categorySlug: 'ALL', minSalary: 15000 }
+    ),
+    false
+  );
+  assert.equal(
+    matchesJobAlert(
+      { ...SAMPLE_JOBS[0], includeMonthlyPackage: false },
+      { categorySlug: 'ALL', minSalary: 0 }
+    ),
+    true
+  );
 });
 
 test('renderJobAlertDigestEmail & dispatchJobAlertDigestEmail render XSS-safe bilingual digests and store outbox preview', async () => {
@@ -166,10 +182,23 @@ test('renderJobAlertDigestEmail & dispatchJobAlertDigestEmail render XSS-safe bi
           salaryMax: 34000,
           salaryCurrency: 'L.E.',
         },
+        {
+          id: 'job-02',
+          title: 'Confidential Director',
+          companyName: 'Meridian MEP Systems',
+          siteLocation: 'Cairo',
+          salaryMin: 55000,
+          salaryMax: 75000,
+          salaryCurrency: 'L.E.',
+          includeMonthlyPackage: false,
+        },
       ],
     },
     'https://buildhire.app'
   );
+
+  assert.equal(rendered.htmlBody.includes('55,000'), false);
+  assert.ok(rendered.htmlBody.includes('Competitive / Undisclosed Package'));
 
   assert.equal(rendered.htmlBody.includes('<script>'), false);
   assert.ok(rendered.htmlBody.includes('&lt;script&gt;'));

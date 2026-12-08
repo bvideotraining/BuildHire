@@ -1,5 +1,5 @@
 import { EGYPT_CITIES } from '../data/egyptLocations';
-import { SEED_CATEGORIES, SEED_CERTIFICATIONS, SEED_SKILLS } from '../db/seedData';
+import { SEED_CATEGORIES, SEED_CERTIFICATIONS, SEED_JOBS, SEED_SKILLS } from '../db/seedData';
 import { SPECIALIZATION_OPTIONS } from './firebase';
 
 export type DropdownListKey =
@@ -10,7 +10,8 @@ export type DropdownListKey =
   | 'employmentTypes'
   | 'experienceLevels'
   | 'availabilityOptions'
-  | 'skills';
+  | 'skills'
+  | 'interviewJobTitles';
 
 export interface EditableDropdownOption {
   id: string;
@@ -32,6 +33,7 @@ export interface SiteDropdownsConfig {
   experienceLevels: EditableDropdownOption[];
   availabilityOptions: EditableDropdownOption[];
   skills: EditableDropdownOption[];
+  interviewJobTitles: EditableDropdownOption[];
   updatedByUid?: string;
 }
 
@@ -116,6 +118,16 @@ export const DROPDOWN_LIST_META: Array<{
     metaLabelAr: 'المجال',
     metaPlaceholder: 'software',
   },
+  {
+    key: 'interviewJobTitles',
+    titleEn: 'Interview Monitor Job Titles',
+    titleAr: 'المسميات الوظيفية لمتابعة المقابلات',
+    descEn: 'Add, rename, translate, reorder, or remove Job Titles shown in the Interview Monitor dropdown lists.',
+    descAr: 'إضافة وتعديل وترجمة وترتيب وحذف المسميات الوظيفية في قوائم متابعة المقابلات.',
+    metaLabelEn: 'Category Slug (Optional)',
+    metaLabelAr: 'معرّف التخصص (اختياري)',
+    metaPlaceholder: 'site-civil-engineering',
+  },
 ];
 
 export const DEFAULT_DROPDOWNS: SiteDropdownsConfig = {
@@ -183,6 +195,15 @@ export const DEFAULT_DROPDOWNS: SiteDropdownsConfig = {
     visible: true,
     order: idx + 1,
   })),
+  interviewJobTitles: SEED_JOBS.map((j, idx) => ({
+    id: j.id || `ijt-${idx + 1}`,
+    value: j.title.slice(0, 80),
+    labelEn: j.title.slice(0, 120),
+    labelAr: j.title.slice(0, 120),
+    meta: j.categorySlug.slice(0, 80),
+    visible: true,
+    order: idx + 1,
+  })),
 };
 
 export function sanitizeDropdownListItems(
@@ -228,6 +249,7 @@ export function normalizeDropdownsConfig(raw: Record<string, unknown> | undefine
       experienceLevels: [...DEFAULT_DROPDOWNS.experienceLevels],
       availabilityOptions: [...DEFAULT_DROPDOWNS.availabilityOptions],
       skills: [...DEFAULT_DROPDOWNS.skills],
+      interviewJobTitles: [...DEFAULT_DROPDOWNS.interviewJobTitles],
     };
   }
 
@@ -244,6 +266,10 @@ export function normalizeDropdownsConfig(raw: Record<string, unknown> | undefine
       DEFAULT_DROPDOWNS.availabilityOptions
     ),
     skills: sanitizeDropdownListItems(raw.skills, DEFAULT_DROPDOWNS.skills),
+    interviewJobTitles: sanitizeDropdownListItems(
+      raw.interviewJobTitles,
+      DEFAULT_DROPDOWNS.interviewJobTitles
+    ),
   };
 }
 

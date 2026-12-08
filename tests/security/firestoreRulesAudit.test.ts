@@ -110,4 +110,37 @@ describe('Firestore Security Rules Hardening & Parity Audit', () => {
     assert.ok(blueprint.entities.InterviewSalarySummary);
     assert.ok(blueprint.firestore['/interviewSalarySummaries/{summaryId}']);
   });
+
+  it('enforces interviewJobTitles list validation on siteConfig/dropdowns and documents it in blueprint', () => {
+    assert.match(rules, /function isValidSiteDropdowns\(data\)[\s\S]*'interviewJobTitles'/);
+    assert.match(rules, /isValidDropdownList\(data\.interviewJobTitles\)/);
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: { SiteConfig?: { properties?: Record<string, unknown> } };
+    };
+    assert.ok(blueprint.entities.SiteConfig?.properties?.interviewJobTitles);
+  });
+
+  it('validates includeMonthlyPackage and custom social share image fields on jobs and savedJobs', () => {
+    assert.match(rules, /function isValidJobShareImageUrl\(val\)/);
+    assert.match(rules, /function isValidJob\(data\)[\s\S]*'includeMonthlyPackage'/);
+    assert.match(rules, /'shareImageMode', 'shareImageUrl', 'shareImageWidth', 'shareImageHeight'/);
+    assert.match(
+      rules,
+      /match \/jobs\/\{jobId\}[\s\S]*affectedKeys\(\)\.hasOnly\([\s\S]*'includeMonthlyPackage'[\s\S]*'shareImageMode'/
+    );
+    assert.match(rules, /function isValidSavedJob\(data\)[\s\S]*'includeMonthlyPackage'/);
+
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: {
+        Job?: { properties?: Record<string, unknown> };
+        SavedJob?: { properties?: Record<string, unknown> };
+      };
+    };
+    assert.ok(blueprint.entities.Job?.properties?.includeMonthlyPackage);
+    assert.ok(blueprint.entities.Job?.properties?.shareImageMode);
+    assert.ok(blueprint.entities.Job?.properties?.shareImageUrl);
+    assert.ok(blueprint.entities.Job?.properties?.shareImageWidth);
+    assert.ok(blueprint.entities.Job?.properties?.shareImageHeight);
+    assert.ok(blueprint.entities.SavedJob?.properties?.includeMonthlyPackage);
+  });
 });

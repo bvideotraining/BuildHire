@@ -22,6 +22,7 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { deriveQuickApplyDefaults } from '../../lib/quickApplyDefaults';
+import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
 import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
 import { extractUrlUtmSource } from '../../lib/socialShare';
 import { Button } from '../ui/button';
@@ -87,7 +88,7 @@ export function QuickApplyDrawer({
       setSavedResumes([]);
       setSeekerProfile(null);
       setSelectedResumeId('');
-      setExpectedSalary(String(job.salaryMin));
+      setExpectedSalary(job.includeMonthlyPackage === false ? '' : String(job.salaryMin));
       setCoverNote('');
       return;
     }
@@ -179,7 +180,8 @@ export function QuickApplyDrawer({
         applicantSpecialization:
           seekerProfile?.specialization || userDoc?.specialization || 'SITE_ENGINEERING',
         coverNote,
-        expectedSalary: Number(expectedSalary) || job.salaryMin,
+        expectedSalary:
+          Number(expectedSalary) || (job.includeMonthlyPackage === false ? 0 : job.salaryMin),
         screeningAnswer,
         utmSource,
         ...(selectedResume
@@ -257,8 +259,14 @@ export function QuickApplyDrawer({
                 {cityLabel}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-foreground">
-                {job.salaryMin.toLocaleString()}–{job.salaryMax.toLocaleString()} {job.salaryCurrency}
+              <span
+                className={
+                  job.includeMonthlyPackage === false
+                    ? 'text-muted-foreground'
+                    : 'font-mono tabular-nums text-foreground'
+                }
+              >
+                {formatPackageDisclosureLabel(job, lang, 'compact')}
               </span>
             </p>
           </div>

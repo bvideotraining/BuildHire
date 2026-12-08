@@ -61,10 +61,12 @@ export interface SalaryComparableJob {
   status?: string;
   salaryMin: number;
   salaryMax: number;
+  includeMonthlyPackage?: boolean;
 }
 
 export function deriveSalaryCeiling(jobs: SalaryComparableJob[]): number {
   const maxFound = jobs.reduce((acc, job) => {
+    if (job.includeMonthlyPackage === false) return acc;
     const candidate = Number(job.salaryMax) || 0;
     return candidate > acc ? candidate : acc;
   }, 0);
@@ -83,6 +85,10 @@ export function matchesSalaryRange(
 
   if (safeMin <= 0 && !hasUpperCap) {
     return true;
+  }
+
+  if (job.includeMonthlyPackage === false) {
+    return false;
   }
 
   if (job.salaryMax < safeMin) {

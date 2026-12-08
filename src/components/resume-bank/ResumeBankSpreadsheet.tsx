@@ -1,22 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
+  Eye,
   FileSpreadsheet,
   Filter,
   Loader2,
+  Plus,
   RotateCcw,
   Search,
   Send,
   Sparkles,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import { createBulkInterviewMonitorsFromExtractions } from '../../lib/interviewMonitorFirestore';
 import { fetchPublishedJobs, type JobDoc } from '../../lib/jobsFirestore';
 import { sendJobInvitation, type TalentProfileCard } from '../../lib/phase7Firestore';
+import type { EmployerResumeDoc } from '../../lib/resumeBankFirestore';
 import {
+  buildManualSheetSeedFields,
   countActiveResumeBankSheetFilters,
+  createEmptyManualSheetFields,
   createInitialResumeBankSheetFilter,
   exportResumeBankToXlsx,
   extractSheetCityOptions,
@@ -24,6 +31,7 @@ import {
   formatResumeBankSheetFilterSummary,
   RESUME_BANK_COLUMNS,
   type ResumeBankEditableField,
+  type ResumeBankExtractionFields,
   type ResumeBankExtractionRow,
   type ResumeBankFitScoreMeta,
   type ResumeBankSheetFilterState,
@@ -36,7 +44,17 @@ import {
 } from '../../lib/resumesApi';
 import { Button } from '../ui/button';
 import type { ToastItem } from '../ui/feedback-data';
-import { Checkbox, Input, Select } from '../ui/form-controls';
+import { Checkbox, Input, Label, Select } from '../ui/form-controls';
+
+export interface FailedExtractionRecord {
+  id: string;
+  sourceSection: ResumeBankSourceSection;
+  sourceResume: ResumeVersionDoc | EmployerResumeDoc;
+  candidateLabel: string;
+  fileName: string;
+  errorMessage: string;
+  failedAt: number;
+}
 
 interface ResumeBankSpreadsheetProps {
   lang: Lang;
@@ -52,6 +70,16 @@ interface ResumeBankSpreadsheetProps {
     nextValue: string
   ) => Promise<void>;
   onDeleteRow: (row: ResumeBankExtractionRow) => Promise<void>;
+  failedExtractions?: FailedExtractionRecord[];
+  requestedManualResumeId?: string | null;
+  onClearRequestedManual?: () => void;
+  onSaveManualRow?: (params: {
+    sourceSection: ResumeBankSourceSection;
+    sourceResume: ResumeVersionDoc | EmployerResumeDoc;
+    fields: Partial<ResumeBankExtractionFields>;
+  }) => Promise<void>;
+  onDismissFailedExtraction?: (resumeId: string) => void;
+  onViewFailedResume?: (record: FailedExtractionRecord) => void;
   onExportComplete?: (filename: string, count: number) => void;
   onNotify?: (toast: Omit<ToastItem, 'id'>) => void;
 }
@@ -85,6 +113,12 @@ export function ResumeBankSpreadsheet({
   canDeleteRow,
   onUpdateCell,
   onDeleteRow,
+  failedExtractions = [],
+  requestedManualResumeId = null,
+  onClearRequestedManual,
+  onSaveManualRow,
+  onDismissFailedExtraction,
+  onViewFailedResume,
   onExportComplete,
   onNotify,
 }: ResumeBankSpreadsheetProps) {
@@ -95,6 +129,12 @@ export function ResumeBankSpreadsheet({
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [deletingRowId, setDeletingRowId] = useState<string | null>(null);
+
+  const [manualEntryResumeId, setManualEntryResumeId] = useState<string | null>(null);
+  const [manualFields, setManualFields] = useState<ResumeBankExtractionFields>(() =>
+    createEmptyManualSheetFields()
+  );
+  const [savingManualRow, setSavingManualRow] = useState(false);
 
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [activeJobs, setActiveJobs] = useState<JobDoc[]>([]);
@@ -107,6 +147,64 @@ export function ResumeBankSpreadsheet({
   const [sortByFit, setSortByFit] = useState(false);
   const [pushingMonitor, setPushingMonitor] = useState(false);
   const [invitingSeekers, setInvitingSeekers] = useState(false);
+
+  const openManualFormForRecord = (record: FailedExtractionRecord) => {
+    setManualEntryResumeId(record.id);
+    if (record.sourceSection === 'EMPLOYER_UPLOADS') {
+      const emp = record.sourceResume as EmployerResumeDoc;
+      setManualFields(
+        buildManualSheetSeedFields({
+          sourceSection: 'EMPLOYER_UPLOADS',
+          candidateName: emp.candidateNameHint,
+          dateOfBirth: emp.dateOfBirth,
+          age: emp.age,
+          area: emp.area,
+          city: emp.city,
+          educationMajor: emp.educationMajor,
+          englishLevel: emp.englishLevel,
+          softwareSkills: emp.softwareSkills,
+          jobTitle: emp.jobTitle,
+          companyName: emp.companyName,
+          notes: emp.notes,
+          experiences: emp.experiences,
+        })
+      );
+    } else {
+      const seeker = record.sourceResume as ResumeVersionDoc;
+      setManualFields(
+        buildManualSheetSeedFields({
+          sourceSection: 'SEEKER_RESUMES',
+          candidateName: seeker.fullName || seeker.versionName,
+          phone: seeker.phone,
+          city: seeker.city,
+          languagesText: seeker.languagesText,
+          skillsText: seeker.technicalSkillsText || seeker.skillsText,
+          jobTitle: seeker.jobTitle || seeker.headline,
+          yearsExperience: seeker.yearsExperience,
+        })
+      );
+    }
+  };
+
+  const activeManualTarget = useMemo(
+    () => failedExtractions.find((f) => f.id === manualEntryResumeId) ?? null,
+    [failedExtractions, manualEntryResumeId]
+  );
+
+  useEffect(() => {
+    if (!requestedManualResumeId) return;
+    const match = failedExtractions.find((f) => f.id === requestedManualResumeId);
+    if (match) {
+      openManualFormForRecord(match);
+    }
+    onClearRequestedManual?.();
+  }, [requestedManualResumeId, failedExtractions, onClearRequestedManual]);
+
+  useEffect(() => {
+    if (manualEntryResumeId && !failedExtractions.some((f) => f.id === manualEntryResumeId)) {
+      setManualEntryResumeId(null);
+    }
+  }, [failedExtractions, manualEntryResumeId]);
 
   useEffect(() => {
     let active = true;
@@ -535,6 +633,29 @@ export function ResumeBankSpreadsheet({
             </Button>
           )}
 
+          {failedExtractions.length > 0 && onSaveManualRow && (
+            <Button
+              type="button"
+              size="sm"
+              variant={activeManualTarget ? 'default' : 'outline'}
+              onClick={() => {
+                if (activeManualTarget) {
+                  setManualEntryResumeId(null);
+                } else {
+                  openManualFormForRecord(failedExtractions[0]);
+                }
+              }}
+              className="whitespace-nowrap shrink-0 border-amber-500/50 text-amber-800 hover:bg-amber-500/10 dark:text-amber-300"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="tabular-nums">
+                {lang === 'en'
+                  ? `Add Failed Resume Manually (${failedExtractions.length})`
+                  : `إضافة سيرة متعثرة يدوياً (${failedExtractions.length})`}
+              </span>
+            </Button>
+          )}
+
           <Button
             type="button"
             size="sm"
@@ -560,6 +681,261 @@ export function ResumeBankSpreadsheet({
           </Button>
         </div>
       </div>
+
+      {/* Failed Extraction Manual Entry Section (Shown ONLY when extraction fails) */}
+      {failedExtractions.length > 0 && onSaveManualRow && (
+        <div className="border-b border-amber-500/30 bg-amber-500/5 px-4 py-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2 text-xs">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <div>
+                <p className="font-semibold text-foreground">
+                  {lang === 'en'
+                    ? `Extraction failed for ${failedExtractions.length} uploaded ${failedExtractions.length === 1 ? 'resume' : 'resumes'} — Add data manually`
+                    : `تعذر استخراج البيانات لـ ${failedExtractions.length} سيرة ذاتية — أضف البيانات يدوياً`}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {lang === 'en'
+                    ? 'Only resumes that failed automatic AI extraction appear here so you can enter their row directly into the sheet.'
+                    : 'تظهر هنا فقط السير الذاتية التي فشل استخراجها تلقائياً لتتمكن من إضافتها يدوياً إلى الجدول.'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            {failedExtractions.map((item) => {
+              const isOpenHere = activeManualTarget?.id === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                    isOpenHere
+                      ? 'border-primary bg-primary/5'
+                      : 'border-amber-500/30 bg-card'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-foreground">
+                      {item.candidateLabel}
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-muted-foreground">
+                      {item.fileName}
+                    </div>
+                    {item.errorMessage && (
+                      <div className="truncate text-[11px] text-red-600 dark:text-red-400" title={item.errorMessage}>
+                        {item.errorMessage}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onViewFailedResume && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onViewFailedResume(item)}
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'View CV' : 'عرض السيرة'}</span>
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isOpenHere ? 'default' : 'outline'}
+                      onClick={() => {
+                        if (isOpenHere) {
+                          setManualEntryResumeId(null);
+                        } else {
+                          openManualFormForRecord(item);
+                        }
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {isOpenHere
+                          ? lang === 'en'
+                            ? 'Editing Below'
+                            : 'جاري الإدخال أدناه'
+                          : lang === 'en'
+                            ? 'Add Manually'
+                            : 'إضافة يدوياً'}
+                      </span>
+                    </Button>
+                    {onDismissFailedExtraction && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={lang === 'en' ? 'Dismiss failed item' : 'إزالة'}
+                        onClick={() => onDismissFailedExtraction(item.id)}
+                      >
+                        <X className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {activeManualTarget && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!manualFields.applicantName.trim()) {
+                  onNotify?.({
+                    tone: 'warning',
+                    title:
+                      lang === 'en'
+                        ? 'Applicant Name is required'
+                        : 'اسم المتقدم مطلوب',
+                    message:
+                      lang === 'en'
+                        ? 'Enter at least the applicant name before saving the row.'
+                        : 'يرجى إدخال اسم المتقدم قبل حفظ الصف.',
+                  });
+                  return;
+                }
+                setSavingManualRow(true);
+                try {
+                  await onSaveManualRow({
+                    sourceSection: activeManualTarget.sourceSection,
+                    sourceResume: activeManualTarget.sourceResume,
+                    fields: manualFields,
+                  });
+                  setManualEntryResumeId(null);
+                  setManualFields(createEmptyManualSheetFields());
+                } finally {
+                  setSavingManualRow(false);
+                }
+              }}
+              className="rounded-lg border border-border bg-card p-4 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+                <div className="min-w-0">
+                  <h4 className="text-xs font-semibold text-foreground">
+                    {lang === 'en'
+                      ? `Manual Row Entry · ${activeManualTarget.candidateLabel}`
+                      : `إدخال بيانات الصف يدوياً · ${activeManualTarget.candidateLabel}`}
+                  </h4>
+                  <p className="font-mono text-[11px] text-muted-foreground truncate">
+                    {activeManualTarget.fileName} ·{' '}
+                    {activeManualTarget.sourceSection === 'SEEKER_RESUMES'
+                      ? lang === 'en'
+                        ? 'Job Seeker CV'
+                        : 'باحث عن عمل'
+                      : lang === 'en'
+                        ? 'Employer Upload'
+                        : 'مرفوع من صاحب العمل'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {onViewFailedResume && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onViewFailedResume(activeManualTarget)}
+                    >
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'en' ? 'Open CV File' : 'فتح السيرة'}</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setManualEntryResumeId(null)}
+                  >
+                    <span>{lang === 'en' ? 'Cancel' : 'إلغاء'}</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {RESUME_BANK_COLUMNS.map((col) => {
+                  const isName = col.key === 'applicantName';
+                  const labelText = col.group === 'skills'
+                    ? `${lang === 'en' ? 'Skills · ' : 'مهارات · '}${lang === 'en' ? col.subLabelEn : col.subLabelAr}`
+                    : `${lang === 'en' ? col.labelEn : col.labelAr}${isName ? ' *' : ''}`;
+
+                  return (
+                    <div
+                      key={col.key}
+                      className={`space-y-1 ${col.multiline ? 'sm:col-span-2' : ''}`}
+                    >
+                      <Label htmlFor={`rb-manual-${col.key}`}>{labelText}</Label>
+                      {col.multiline ? (
+                        <textarea
+                          id={`rb-manual-${col.key}`}
+                          rows={2}
+                          maxLength={col.maxLen}
+                          value={manualFields[col.key]}
+                          onChange={(e) =>
+                            setManualFields((prev) => ({
+                              ...prev,
+                              [col.key]: e.target.value,
+                            }))
+                          }
+                          className="w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                        />
+                      ) : (
+                        <Input
+                          id={`rb-manual-${col.key}`}
+                          inputSize="sm"
+                          required={isName}
+                          maxLength={col.maxLen}
+                          value={manualFields[col.key]}
+                          onChange={(e) =>
+                            setManualFields((prev) => ({
+                              ...prev,
+                              [col.key]: e.target.value,
+                            }))
+                          }
+                          className={col.numeric ? 'font-mono tabular-nums' : ''}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-2.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setManualEntryResumeId(null)}
+                >
+                  <span>{lang === 'en' ? 'Cancel' : 'إلغاء'}</span>
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={savingManualRow || !manualFields.applicantName.trim()}
+                >
+                  {savingManualRow ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {savingManualRow
+                      ? lang === 'en'
+                        ? 'Saving to Sheet...'
+                        : 'جاري الحفظ...'
+                      : lang === 'en'
+                        ? 'Save Row to Extracted Sheet'
+                        : 'حفظ الصف في الجدول المستخرج'}
+                  </span>
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
 
       {/* Contextual Target Job Ranking & Bulk Handoff Bar */}
       {rows.length > 0 && (

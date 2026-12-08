@@ -23,6 +23,7 @@ import {
   USER_FLOWS,
 } from './data/productPlan';
 import type { AdminTab } from './components/phase9/AdminDashboard';
+import type { DropdownListKey } from './lib/dropdownCatalog';
 import type { SettingsTab } from './components/settings/SettingsCenter';
 import type { CareerHubTab } from './components/career/CareerHubWorkspace';
 import { PublicHomePage } from './components/home/PublicHomePage';
@@ -39,7 +40,11 @@ import {
   type CmsPageKind,
 } from './lib/cmsWebsite';
 import { resolveCmsMediaUrl } from './lib/cmsMediaPresets';
-import { extractUrlJobParam } from './lib/socialShare';
+import {
+  extractJobIdFromCampaign,
+  extractUrlJobParam,
+  OPEN_SHARED_JOB_EVENT,
+} from './lib/socialShare';
 import {
   extractUrlProfileParam,
   OPEN_PUBLIC_PROFILE_EVENT,
@@ -130,10 +135,16 @@ const PublicSeekerProfilePage = lazy(() =>
     default: m.PublicSeekerProfilePage,
   }))
 );
+const SharedJobPage = lazy(() =>
+  import('./components/phase5/SharedJobPage').then((m) => ({
+    default: m.SharedJobPage,
+  }))
+);
 
 type ActivePhase =
   | 'home'
   | 'public-profile'
+  | 'shared-job'
   | 'settings'
   | 'blog'
   | 'cms-page'
@@ -162,6 +173,18 @@ function BuildHireShell() {
       window.location.pathname
     );
   });
+  const [activeSharedJobParam, setActiveSharedJobParam] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return extractUrlJobParam(
+      window.location.search,
+      window.location.hash,
+      window.location.pathname
+    );
+  });
+  const [activeSharedCampaignJobId, setActiveSharedCampaignJobId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return extractJobIdFromCampaign(window.location.search);
+  });
   const [activePhase, setActivePhase] = useState<ActivePhase>(() => {
     if (typeof window !== 'undefined') {
       if (
@@ -173,13 +196,23 @@ function BuildHireShell() {
       ) {
         return 'public-profile';
       }
-      if (extractUrlJobParam(window.location.search)) {
-        return 'phase5';
+      if (
+        extractUrlJobParam(
+          window.location.search,
+          window.location.hash,
+          window.location.pathname
+        ) ||
+        extractJobIdFromCampaign(window.location.search)
+      ) {
+        return 'shared-job';
       }
     }
     return 'home';
   });
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('users');
+  const [adminInitialDropdownKey, setAdminInitialDropdownKey] = useState<DropdownListKey | undefined>(
+    undefined
+  );
   const [adminSettingsTab, setAdminSettingsTab] = useState<SettingsTab | undefined>(undefined);
   const [selectedCmsSlug, setSelectedCmsSlug] = useState<string | null>(null);
   const [selectedHomeJobId, setSelectedHomeJobId] = useState<string | null>(null);
@@ -305,6 +338,15 @@ function BuildHireShell() {
           return;
         }
       }
+      if (h.startsWith('#job-')) {
+        const jobSlug = decodeURIComponent(h.slice('#job-'.length)).trim();
+        if (jobSlug) {
+          setActiveSharedJobParam(jobSlug);
+          setActiveSharedCampaignJobId(extractJobIdFromCampaign(window.location.search));
+          setActivePhase('shared-job');
+          return;
+        }
+      }
       if (h.startsWith('#cms-')) {
         const slug = h.slice(5);
         const match = pages.find((p) => p.slug === slug && p.status === 'PUBLISHED');
@@ -330,8 +372,25 @@ function BuildHireShell() {
       if (nextParam) {
         setActiveProfileParam(nextParam);
         setActivePhase('public-profile');
+        return;
       } else if (activePhase === 'public-profile') {
         setActiveProfileParam(null);
+        setActivePhase('home');
+      }
+
+      const nextJobParam = extractUrlJobParam(
+        window.location.search,
+        window.location.hash,
+        window.location.pathname
+      );
+      const nextCampaignId = extractJobIdFromCampaign(window.location.search);
+      if (nextJobParam || nextCampaignId) {
+        setActiveSharedJobParam(nextJobParam || nextCampaignId);
+        setActiveSharedCampaignJobId(nextCampaignId);
+        setActivePhase('shared-job');
+      } else if (activePhase === 'shared-job') {
+        setActiveSharedJobParam(null);
+        setActiveSharedCampaignJobId(null);
         setActivePhase('home');
       }
     };
@@ -352,13 +411,41 @@ function BuildHireShell() {
       setActivePhase('public-profile');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
+    const handleOpenSharedJobEvent = (event: Event) => {
+      const custom = event as CustomEvent<{ jobParam?: string; jobId?: string }>;
+      const targetJobParam = custom.detail?.jobParam?.trim();
+      const targetJobId = custom.detail?.jobId?.trim() || null;
+      if (!targetJobParam && !targetJobId) return;
+      const resolvedParam = targetJobParam || targetJobId!;
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('profile');
+        url.searchParams.set('job', resolvedParam);
+        if (targetJobId) {
+          url.searchParams.set('utm_campaign', `job_${targetJobId}`.slice(0, 80));
+        }
+        if (url.pathname.match(/^\/(jobs?|profile)\//i)) {
+          url.pathname = '/';
+        }
+        url.hash = '';
+        window.history.pushState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+      } catch {
+        // Safe fallback if pushState blocked
+      }
+      setActiveSharedJobParam(resolvedParam);
+      setActiveSharedCampaignJobId(targetJobId);
+      setActivePhase('shared-job');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
     window.addEventListener('hashchange', applyHashRoute);
     window.addEventListener('popstate', handlePopState);
     window.addEventListener(OPEN_PUBLIC_PROFILE_EVENT, handleOpenProfileEvent);
+    window.addEventListener(OPEN_SHARED_JOB_EVENT, handleOpenSharedJobEvent);
     return () => {
       window.removeEventListener('hashchange', applyHashRoute);
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener(OPEN_PUBLIC_PROFILE_EVENT, handleOpenProfileEvent);
+      window.removeEventListener(OPEN_SHARED_JOB_EVENT, handleOpenSharedJobEvent);
     };
   }, [pages, canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub, activePhase]);
 
@@ -879,6 +966,33 @@ function BuildHireShell() {
     []
   );
 
+  const handleExitSharedJob = useCallback(
+    (targetPhase: 'home' | 'phase4' | 'phase5' | 'career-hub' = 'home') => {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('job');
+        url.searchParams.delete('utm_source');
+        url.searchParams.delete('utm_medium');
+        url.searchParams.delete('utm_campaign');
+        if (url.hash.startsWith('#job-')) {
+          url.hash = '';
+        }
+        if (url.pathname.match(/^\/jobs?\//i)) {
+          url.pathname = '/';
+        }
+        const qs = url.searchParams.toString();
+        window.history.pushState({}, '', `${url.pathname}${qs ? `?${qs}` : ''}`);
+      } catch {
+        // Safe fallback
+      }
+      setActiveSharedJobParam(null);
+      setActiveSharedCampaignJobId(null);
+      setActivePhase(targetPhase);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
+
   if (activePhase === 'public-profile' && activeProfileParam) {
     return (
       <>
@@ -897,6 +1011,39 @@ function BuildHireShell() {
             onToggleLang={() => setLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
             onToggleDarkMode={() => setDarkMode((prev) => !prev)}
             onBackToApp={handleExitPublicProfile}
+            onPushToast={pushToast}
+          />
+        </Suspense>
+        <ToastStack
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+        />
+      </>
+    );
+  }
+
+  if (activePhase === 'shared-job' && (activeSharedJobParam || activeSharedCampaignJobId)) {
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div className="mx-auto max-w-7xl space-y-6 px-6 py-12">
+              <Skeleton className="h-14 w-full" />
+              <div className="grid gap-6 lg:grid-cols-12">
+                <Skeleton className="h-[520px] w-full lg:col-span-4" />
+                <Skeleton className="h-[520px] w-full lg:col-span-8" />
+              </div>
+            </div>
+          }
+        >
+          <SharedJobPage
+            jobParam={activeSharedJobParam || activeSharedCampaignJobId || ''}
+            campaignJobId={activeSharedCampaignJobId}
+            lang={lang}
+            darkMode={darkMode}
+            onToggleLang={() => setLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
+            onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+            onBackToApp={handleExitSharedJob}
             onPushToast={pushToast}
           />
         </Suspense>
@@ -1078,7 +1225,8 @@ function BuildHireShell() {
                 activePhase === 'cms-page' ||
                 activePhase === 'career-hub' ||
                 activePhase === 'resume-bank' ||
-                activePhase === 'public-profile'
+                activePhase === 'public-profile' ||
+                activePhase === 'shared-job'
                   ? 'home'
                   : activePhase
               }
@@ -1431,6 +1579,7 @@ function BuildHireShell() {
                 <AdminDashboard
                   lang={lang}
                   initialTab={activePhase === 'settings' ? 'settings' : adminInitialTab}
+                  initialDropdownKey={adminInitialDropdownKey}
                   initialSettingsTab={adminSettingsTab}
                   onPushToast={pushToast}
                   onOpenLiveSlug={handleOpenLiveSlug}
@@ -1465,6 +1614,16 @@ function BuildHireShell() {
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
+                  onManageJobTitles={
+                    isAdmin
+                      ? () => {
+                          setAdminInitialDropdownKey('interviewJobTitles');
+                          setAdminInitialTab('dropdowns');
+                          setActivePhase('phase9');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }
+                      : undefined
+                  }
                 />
               ) : activePhase === 'phase6' ? (
                 <Phase6ResumesWorkspace

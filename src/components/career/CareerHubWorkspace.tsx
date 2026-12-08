@@ -38,6 +38,7 @@ import {
   getVisibleDropdownOptions,
 } from '../../lib/dropdownCatalog';
 import { maskEmailAddress } from '../../lib/emailTemplates';
+import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
 import {
   createSavedSearch,
   deleteSavedSearch,
@@ -769,6 +770,7 @@ function CareerHubWorkspaceInner({
           salaryMin: j.salaryMin,
           salaryMax: j.salaryMax,
           salaryCurrency: j.salaryCurrency || 'L.E.',
+          includeMonthlyPackage: j.includeMonthlyPackage !== false,
           noticePeriod: j.noticePeriod,
         })),
       });
@@ -1777,9 +1779,14 @@ function CareerHubWorkspaceInner({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                            <span className="font-mono font-semibold tabular-nums text-foreground">
-                              {saved.salaryMin.toLocaleString()} – {saved.salaryMax.toLocaleString()}{' '}
-                              {saved.salaryCurrency}
+                            <span
+                              className={
+                                saved.includeMonthlyPackage === false
+                                  ? 'font-medium text-muted-foreground'
+                                  : 'font-mono font-semibold tabular-nums text-foreground'
+                              }
+                            >
+                              {formatPackageDisclosureLabel(saved, lang, 'compact')}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span>
@@ -2267,9 +2274,14 @@ function CareerHubWorkspaceInner({
                                             getEgyptCityLabel(job.siteLocation, lang)
                                           )}{' '}
                                           ·{' '}
-                                          <span className="font-mono tabular-nums text-foreground">
-                                            {job.salaryMin.toLocaleString()}–{job.salaryMax.toLocaleString()}{' '}
-                                            {job.salaryCurrency}
+                                          <span
+                                            className={
+                                              job.includeMonthlyPackage === false
+                                                ? 'text-muted-foreground'
+                                                : 'font-mono tabular-nums text-foreground'
+                                            }
+                                          >
+                                            {formatPackageDisclosureLabel(job, lang, 'compact')}
                                           </span>
                                         </p>
                                       </div>

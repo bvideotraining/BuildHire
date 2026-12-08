@@ -137,4 +137,28 @@ describe('Job Structured Details & Company URL Sanitization', () => {
 
     assert.equal(details.companyUrl, '');
   });
+
+  it('hides numeric salary figure when includeMonthlyPackage is false', () => {
+    const details = deriveJobStructuredDetails(
+      {
+        title: 'Project Director',
+        companyName: 'Nile Delta Infrastructure',
+        categorySlug: 'site-civil-engineering',
+        siteLocation: 'New Capital',
+        experienceLevel: 'LEAD',
+        employmentType: 'FULL_TIME',
+        accommodationProvided: false,
+        transportProvided: true,
+        isUrgent: false,
+        salaryMin: 45000,
+        salaryMax: 65000,
+        salaryCurrency: 'L.E.',
+        includeMonthlyPackage: false,
+        source: 'firestore',
+      },
+      'en'
+    );
+
+    assert.equal(details.monthlyPackage, 'Competitive / Undisclosed');
+  });
 });

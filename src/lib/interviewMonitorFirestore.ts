@@ -21,6 +21,7 @@ import {
 } from './firebase';
 import type { ApplicationStatus, JobApplicationDoc } from './jobsFirestore';
 import type { ResumeBankExtractionRow, ResumeBankSourceSection } from './resumeBankSheet';
+import type { EditableDropdownOption } from './dropdownCatalog';
 import {
   buildInterviewSalarySummaryBuckets,
   type CategoryMetaOption,
@@ -185,6 +186,62 @@ export function computeInterviewStatusDistribution(
       fill: CHANNEL_BAR_COLORS[opt.value],
     };
   });
+}
+
+export interface InterviewJobTitleOption {
+  id: string;
+  title: string;
+  location: string;
+  categorySlug?: string;
+}
+
+export function buildInterviewJobTitleOptions(params: {
+  cmsJobTitles: EditableDropdownOption[];
+  jobs: Array<{ id: string; title: string; siteLocation?: string; categorySlug?: string }>;
+  lang: 'en' | 'ar';
+}): InterviewJobTitleOption[] {
+  const jobsByTitle = new Map<
+    string,
+    { id: string; title: string; siteLocation?: string; categorySlug?: string }
+  >();
+  for (const j of params.jobs) {
+    const key = (j.title || '').trim().toLowerCase();
+    if (key && !jobsByTitle.has(key)) {
+      jobsByTitle.set(key, j);
+    }
+  }
+
+  const visibleCms = [...params.cmsJobTitles]
+    .filter((item) => item.visible)
+    .sort((a, b) => a.order - b.order);
+
+  const seenTitle = new Set<string>();
+  const options: InterviewJobTitleOption[] = [];
+
+  for (const item of visibleCms) {
+    const localized =
+      params.lang === 'ar'
+        ? (item.labelAr || item.labelEn || item.value).trim()
+        : (item.labelEn || item.value || item.labelAr).trim();
+    if (!localized) continue;
+    const dedupKey = localized.toLowerCase();
+    if (seenTitle.has(dedupKey)) continue;
+    seenTitle.add(dedupKey);
+
+    const matchedJob =
+      jobsByTitle.get(dedupKey) ||
+      jobsByTitle.get((item.labelEn || '').trim().toLowerCase()) ||
+      jobsByTitle.get((item.value || '').trim().toLowerCase());
+
+    options.push({
+      id: matchedJob?.id || item.id,
+      title: localized,
+      location: matchedJob?.siteLocation || '',
+      categorySlug: matchedJob?.categorySlug || item.meta.trim() || undefined,
+    });
+  }
+
+  return options;
 }
 
 export interface InterviewMonitorFilterCriteria {

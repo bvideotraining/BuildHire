@@ -1095,3 +1095,115 @@ export function exportResumeBankToXlsx(
   XLSX.writeFile(workbook, filename);
   return { filename, rowCount };
 }
+
+export function createEmptyManualSheetFields(): ResumeBankExtractionFields {
+  return {
+    applicantName: '',
+    dateOfBirth: '',
+    age: '',
+    phoneNo: '',
+    addressArea: '',
+    addressCity: '',
+    educationDegree: '',
+    universityName: '',
+    major: '',
+    graduationYear: '',
+    courses: '',
+    skillsLanguage: '',
+    skillsSoft: '',
+    skillsSoftware: '',
+    skillsTechnical: '',
+    totalYearsExperience: '',
+    latestJobTitle: '',
+    companyName: '',
+    startEndMonthYear: '',
+    duties: '',
+    achievements: '',
+  };
+}
+
+function clampSheetField(value: unknown, maxLen: number, multiline = false): string {
+  if (typeof value !== 'string') return '';
+  const normalized = multiline
+    ? value.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim()
+    : value.replace(/\s+/g, ' ').trim();
+  return normalized.slice(0, maxLen);
+}
+
+export function sanitizeManualSheetFields(
+  input: Partial<ResumeBankExtractionFields>
+): ResumeBankExtractionFields {
+  const out = createEmptyManualSheetFields();
+  for (const col of RESUME_BANK_COLUMNS) {
+    out[col.key] = clampSheetField(input[col.key], col.maxLen, Boolean(col.multiline));
+  }
+  if (!out.age && (out.dateOfBirth || out.graduationYear)) {
+    out.age = clampSheetField(
+      computeResumeBankAge({
+        dateOfBirth: out.dateOfBirth,
+        graduationYear: out.graduationYear,
+      }),
+      RESUME_BANK_COLUMN_MAX_LEN.age
+    );
+  }
+  return out;
+}
+
+export function buildManualSheetSeedFields(seed: {
+  sourceSection: ResumeBankSourceSection;
+  candidateName?: string;
+  dateOfBirth?: string;
+  age?: string;
+  phone?: string;
+  area?: string;
+  city?: string;
+  educationMajor?: string;
+  educationDegree?: string;
+  englishLevel?: string;
+  languagesText?: string;
+  softwareSkills?: string[];
+  skillsText?: string;
+  jobTitle?: string;
+  companyName?: string;
+  startEndMonthYear?: string;
+  yearsExperience?: number;
+  notes?: string;
+  experiences?: Array<{ job?: string; company?: string; start?: string; end?: string }>;
+}): ResumeBankExtractionFields {
+  const firstExp = Array.isArray(seed.experiences)
+    ? seed.experiences.find((e) => (e?.job || '').trim() || (e?.company || '').trim())
+    : undefined;
+
+  const expSpan = firstExp
+    ? [firstExp.start?.trim(), firstExp.end?.trim()].filter(Boolean).join(' – ')
+    : seed.startEndMonthYear || '';
+
+  const softwareList = Array.isArray(seed.softwareSkills)
+    ? seed.softwareSkills.filter((sw) => sw && sw !== 'None')
+    : [];
+
+  return sanitizeManualSheetFields({
+    applicantName: seed.candidateName || '',
+    dateOfBirth: seed.dateOfBirth || '',
+    age: seed.age || '',
+    phoneNo: seed.phone || '',
+    addressArea: seed.area || '',
+    addressCity: seed.city || '',
+    educationDegree: seed.educationDegree || '',
+    major: seed.educationMajor || '',
+    skillsLanguage:
+      seed.languagesText ||
+      (seed.englishLevel ? `English (${seed.englishLevel})` : ''),
+    skillsSoftware: softwareList.join(', '),
+    skillsTechnical: seed.skillsText || '',
+    totalYearsExperience:
+      typeof seed.yearsExperience === 'number' && seed.yearsExperience > 0
+        ? String(seed.yearsExperience)
+        : '',
+    latestJobTitle: firstExp?.job || seed.jobTitle || '',
+    companyName: firstExp?.company || seed.companyName || '',
+    startEndMonthYear: expSpan,
+    achievements: seed.notes || '',
+  });
+}
+

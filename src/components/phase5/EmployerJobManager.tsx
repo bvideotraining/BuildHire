@@ -1,15 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Copy,
   Download,
   FileSpreadsheet,
+  ImagePlus,
   Pause,
   Play,
   Plus,
+  QrCode,
+  Ruler,
   Search,
   Share2,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { getEgyptCityLabel } from '../../data/egyptLocations';
 import type { Lang } from '../../data/productPlan';
@@ -45,6 +49,14 @@ import {
   type ShareEventDoc,
 } from '../../lib/jobsFirestore';
 import { formatNotificationOutcomeSummary } from '../../lib/notificationService';
+import {
+  evaluateShareImageDimensions,
+  formatPackageDisclosureLabel,
+  normalizeShareImageMode,
+  processCustomShareImageFile,
+  sanitizeShareImageUrl,
+  SOCIAL_IMAGE_DIMENSION_GUIDES,
+} from '../../lib/jobShareMedia';
 import { SHARE_LOGGED_EVENT } from '../../lib/socialShare';
 import { ProtectedRoute } from '../phase4/ProtectedRoute';
 import { Button } from '../ui/button';
@@ -82,6 +94,7 @@ const INITIAL_FORM: JobInput = {
   salaryMin: 15000,
   salaryMax: 25000,
   salaryCurrency: 'L.E.',
+  includeMonthlyPackage: true,
   accommodationProvided: false,
   transportProvided: true,
   isUrgent: false,
@@ -94,6 +107,10 @@ const INITIAL_FORM: JobInput = {
   openings: 2,
   deadline: '',
   screeningQuestion: '',
+  shareImageMode: 'QR_CODE',
+  shareImageUrl: '',
+  shareImageWidth: 0,
+  shareImageHeight: 0,
 };
 
 export function EmployerJobManager({
@@ -140,6 +157,8 @@ export function EmployerJobManager({
   const [applyingBulkStage, setApplyingBulkStage] = useState(false);
   const [downloadingCvAppId, setDownloadingCvAppId] = useState<string | null>(null);
   const [sharingJob, setSharingJob] = useState<JobDoc | null>(null);
+  const [processingShareImage, setProcessingShareImage] = useState(false);
+  const shareImageInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadEmployerWorkspace = useCallback(async () => {
     if (!user || !user.emailVerified) return;
@@ -289,6 +308,15 @@ export function EmployerJobManager({
       return;
     }
 
+    if (form.shareImageMode === 'CUSTOM_IMAGE' && !sanitizeShareImageUrl(form.shareImageUrl)) {
+      setFormError(
+        lang === 'en'
+          ? 'Upload a custom share image or switch back to QR Code Card mode.'
+          : 'يرجى رفع صورة مخصصة للمشاركة أو التبديل إلى بطاقة رمز QR.'
+      );
+      return;
+    }
+
     setSaving(true);
     try {
       const saved = await saveEmployerJob(user.uid, form, editingJob);
@@ -336,6 +364,7 @@ export function EmployerJobManager({
       salaryMin: job.salaryMin,
       salaryMax: job.salaryMax,
       salaryCurrency: 'L.E.',
+      includeMonthlyPackage: job.includeMonthlyPackage !== false,
       accommodationProvided: job.accommodationProvided,
       transportProvided: job.transportProvided,
       isUrgent: job.isUrgent,
@@ -348,6 +377,10 @@ export function EmployerJobManager({
       openings: job.openings || 1,
       deadline: job.deadline || '',
       screeningQuestion: job.screeningQuestion || '',
+      shareImageMode: normalizeShareImageMode(job.shareImageMode),
+      shareImageUrl: sanitizeShareImageUrl(job.shareImageUrl),
+      shareImageWidth: job.shareImageWidth || 0,
+      shareImageHeight: job.shareImageHeight || 0,
     });
     setSubTab('editor');
   };
@@ -366,6 +399,7 @@ export function EmployerJobManager({
       salaryMin: job.salaryMin,
       salaryMax: job.salaryMax,
       salaryCurrency: 'L.E.',
+      includeMonthlyPackage: job.includeMonthlyPackage !== false,
       accommodationProvided: job.accommodationProvided,
       transportProvided: job.transportProvided,
       isUrgent: job.isUrgent,
@@ -378,8 +412,37 @@ export function EmployerJobManager({
       openings: job.openings || 1,
       deadline: job.deadline || '',
       screeningQuestion: job.screeningQuestion || '',
+      shareImageMode: normalizeShareImageMode(job.shareImageMode),
+      shareImageUrl: sanitizeShareImageUrl(job.shareImageUrl),
+      shareImageWidth: job.shareImageWidth || 0,
+      shareImageHeight: job.shareImageHeight || 0,
     });
     setSubTab('editor');
+  };
+
+  const handleCustomShareImageUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setFormError(null);
+    setProcessingShareImage(true);
+    try {
+      const processed = await processCustomShareImageFile(file);
+      setForm((prev) => ({
+        ...prev,
+        shareImageMode: 'CUSTOM_IMAGE',
+        shareImageUrl: processed.dataUrl,
+        shareImageWidth: processed.width,
+        shareImageHeight: processed.height,
+      }));
+      onPushToast({
+        tone: 'success',
+        title: lang === 'en' ? 'Custom Share Image Ready' : 'تم تجهيز صورة المشاركة',
+        message: lang === 'en' ? processed.assessment.messageEn : processed.assessment.messageAr,
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to process custom share image.');
+    } finally {
+      setProcessingShareImage(false);
+    }
   };
 
   return (
@@ -660,6 +723,8 @@ export function EmployerJobManager({
                       id="ej-smin"
                       type="number"
                       min={0}
+                      disabled={form.includeMonthlyPackage === false}
+                      className={form.includeMonthlyPackage === false ? 'opacity-50' : ''}
                       value={form.salaryMin}
                       onChange={(e) =>
                         setForm((p) => ({ ...p, salaryMin: Number(e.target.value) || 0 }))
@@ -674,6 +739,8 @@ export function EmployerJobManager({
                       id="ej-smax"
                       type="number"
                       min={0}
+                      disabled={form.includeMonthlyPackage === false}
+                      className={form.includeMonthlyPackage === false ? 'opacity-50' : ''}
                       value={form.salaryMax}
                       onChange={(e) =>
                         setForm((p) => ({ ...p, salaryMax: Number(e.target.value) || 0 }))
@@ -693,6 +760,28 @@ export function EmployerJobManager({
                       }
                     />
                   </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-secondary/35 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <Checkbox
+                    id="ej-include-pkg"
+                    checked={form.includeMonthlyPackage !== false}
+                    onChange={(v) => setForm((p) => ({ ...p, includeMonthlyPackage: v }))}
+                    label={
+                      lang === 'en'
+                        ? 'Include monthly salary package on public job post & social shares'
+                        : 'تضمين الباقة الشهرية في إعلان الوظيفة والمشاركة عبر التواصل الاجتماعي'
+                    }
+                  />
+                  <span className="text-xs text-muted-foreground">
+                    {form.includeMonthlyPackage !== false
+                      ? lang === 'en'
+                        ? 'Publicly displays monthly salary range'
+                        : 'يظهر نطاق الراتب الشهري للعامة'
+                      : lang === 'en'
+                        ? 'Excluded — displays "Competitive / Undisclosed" publicly'
+                        : 'مستبعد — يظهر "يُحدد بعد المقابلة" للعامة'}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -829,6 +918,199 @@ export function EmployerJobManager({
                   />
                 </div>
 
+                <div className="space-y-4 rounded-lg border border-border bg-secondary/25 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-foreground">
+                        {lang === 'en'
+                          ? 'Social Media Share Image & Dimension Guide'
+                          : 'صورة المشاركة على السوشيال ميديا ودليل المقاسات'}
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {lang === 'en'
+                          ? 'Choose whether social posts use an auto-generated QR Code Card or your own uploaded graphic.'
+                          : 'اختر ما إذا كانت مشاركة الإعلان ستستخدم بطاقة رمز QR تلقائية أو صورة مخصصة من جهازك.'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+                      <button
+                        type="button"
+                        onClick={() => setForm((p) => ({ ...p, shareImageMode: 'QR_CODE' }))}
+                        className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                          normalizeShareImageMode(form.shareImageMode) === 'QR_CODE'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'QR Code Image' : 'صورة رمز QR'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setForm((p) => ({ ...p, shareImageMode: 'CUSTOM_IMAGE' }))}
+                        className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                          normalizeShareImageMode(form.shareImageMode) === 'CUSTOM_IMAGE'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{lang === 'en' ? 'Custom Upload Image' : 'صورة مخصصة'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {normalizeShareImageMode(form.shareImageMode) === 'QR_CODE' ? (
+                    <div className="rounded-lg border border-border bg-card px-3.5 py-3 text-xs text-muted-foreground">
+                      {lang === 'en'
+                        ? 'QR Code mode automatically renders a branded 1080×1080 (Feed) or 1080×1920 (Story) card with a scannable UTM link to this job.'
+                        : 'وضع رمز QR ينشئ تلقائياً بطاقة 1080×1080 أو 1080×1920 تحتوي على رمز مسح ضوئي مرتبط بهذه الوظيفة.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-lg border border-border bg-card p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <input
+                          ref={shareImageInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            void handleCustomShareImageUpload(file);
+                          }}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={processingShareImage}
+                            onClick={() => shareImageInputRef.current?.click()}
+                          >
+                            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {processingShareImage
+                                ? lang === 'en'
+                                  ? 'Processing Image...'
+                                  : 'جاري معالجة الصورة...'
+                                : form.shareImageUrl
+                                  ? lang === 'en'
+                                    ? 'Replace Custom Image'
+                                    : 'تغيير الصورة'
+                                  : lang === 'en'
+                                    ? 'Upload Custom Image'
+                                    : 'رفع صورة مخصصة'}
+                            </span>
+                          </Button>
+                          {form.shareImageUrl && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                setForm((p) => ({
+                                  ...p,
+                                  shareImageUrl: '',
+                                  shareImageWidth: 0,
+                                  shareImageHeight: 0,
+                                }))
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+                              <span>{lang === 'en' ? 'Remove' : 'إزالة'}</span>
+                            </Button>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-muted-foreground">
+                          {lang === 'en' ? 'PNG, JPG, WebP · Max 5 MB' : 'PNG أو JPG أو WebP · بحد أقصى 5 ميجابايت'}
+                        </span>
+                      </div>
+
+                      {form.shareImageUrl ? (
+                        (() => {
+                          const assessment =
+                            form.shareImageWidth && form.shareImageHeight
+                              ? evaluateShareImageDimensions(
+                                  form.shareImageWidth,
+                                  form.shareImageHeight
+                                )
+                              : null;
+                          return (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[180px_1fr] sm:items-center">
+                              <div className="flex h-36 items-center justify-center overflow-hidden rounded-lg border border-border bg-slate-950 p-2">
+                                <img
+                                  src={form.shareImageUrl}
+                                  alt={form.title || 'Custom share graphic'}
+                                  referrerPolicy="no-referrer"
+                                  className="max-h-full max-w-full rounded object-contain"
+                                />
+                              </div>
+                              <div className="space-y-1.5 text-xs">
+                                <p className="font-semibold text-foreground">
+                                  {lang === 'en' ? 'Uploaded Social Graphic' : 'صورة المشاركة المرفوعة'}
+                                </p>
+                                {assessment && (
+                                  <p
+                                    className={
+                                      assessment.status === 'LOW_RES'
+                                        ? 'text-amber-700 dark:text-amber-300'
+                                        : 'text-emerald-700 dark:text-emerald-300'
+                                    }
+                                  >
+                                    {lang === 'en' ? assessment.messageEn : assessment.messageAr}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          {lang === 'en'
+                            ? 'No custom image uploaded yet. Use the recommended dimensions below for sharp social previews.'
+                            : 'لم يتم رفع صورة مخصصة بعد. راجع دليل المقاسات أدناه للحصول على أفضل جودة عرض.'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 border-t border-border/70 pt-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Ruler className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                      <span>
+                        {lang === 'en'
+                          ? 'Recommended Social Image Dimension Guide'
+                          : 'دليل المقاسات الموصى بها لصور التواصل الاجتماعي'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      {SOCIAL_IMAGE_DIMENSION_GUIDES.map((guide) => (
+                        <div
+                          key={guide.id}
+                          className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-semibold text-foreground">
+                              {lang === 'en' ? guide.titleEn : guide.titleAr}
+                            </span>
+                            <span className="font-mono text-[11px] font-medium tabular-nums text-primary">
+                              {guide.aspectRatioLabel}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-xs font-semibold tabular-nums text-foreground">
+                            {guide.recommendedWidth} × {guide.recommendedHeight} px
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {lang === 'en' ? guide.platformsEn : guide.platformsAr}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 {formError && (
                   <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                     {formError}
@@ -919,7 +1201,16 @@ export function EmployerJobManager({
                           , {lang === 'en' ? 'Egypt' : 'مصر'}
                         </TableCell>
                         <TableCell className="font-mono text-xs tabular-nums">
-                          {job.salaryMin.toLocaleString()}–{job.salaryMax.toLocaleString()} {job.salaryCurrency}
+                          {job.includeMonthlyPackage === false ? (
+                            <span className="font-sans text-muted-foreground">
+                              {formatPackageDisclosureLabel(job, lang, 'compact')}
+                            </span>
+                          ) : (
+                            <>
+                              {job.salaryMin.toLocaleString()}–{job.salaryMax.toLocaleString()}{' '}
+                              {job.salaryCurrency}
+                            </>
+                          )}
                         </TableCell>
                         <TableCell>
                           <StatusMarker
@@ -1358,6 +1649,21 @@ export function EmployerJobManager({
         onClose={() => setSharingJob(null)}
         onPushToast={onPushToast}
         onShareLogged={() => void refreshShareEvents()}
+        onJobUpdated={(updatedJob) => {
+          setSharingJob(updatedJob);
+          setMyJobs((prev) => prev.map((j) => (j.id === updatedJob.id ? updatedJob : j)));
+          if (editingJob?.id === updatedJob.id) {
+            setEditingJob(updatedJob);
+            setForm((prev) => ({
+              ...prev,
+              shareImageMode: normalizeShareImageMode(updatedJob.shareImageMode),
+              shareImageUrl: sanitizeShareImageUrl(updatedJob.shareImageUrl),
+              shareImageWidth: updatedJob.shareImageWidth || 0,
+              shareImageHeight: updatedJob.shareImageHeight || 0,
+            }));
+          }
+          onJobsChanged();
+        }}
       />
     </section>
   );

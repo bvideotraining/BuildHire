@@ -539,6 +539,7 @@ export interface JobAlertDigestItem {
   salaryMin: number;
   salaryMax: number;
   salaryCurrency: string;
+  includeMonthlyPackage?: boolean;
   noticePeriod?: string;
 }
 
@@ -570,6 +571,7 @@ export function renderJobAlertDigestEmail(
     salaryMin: Math.max(0, Math.round(Number(job.salaryMin) || 0)),
     salaryMax: Math.max(0, Math.round(Number(job.salaryMax) || 0)),
     salaryCurrency: sanitizeSingleLineHeader(job.salaryCurrency || 'L.E.', 10),
+    includeMonthlyPackage: job.includeMonthlyPackage !== false,
     noticePeriod: sanitizeSingleLineHeader(job.noticePeriod || '', 80),
   }));
   const origin = sanitizeBaseUrl(baseUrl);
@@ -598,7 +600,11 @@ export function renderJobAlertDigestEmail(
       '',
       ...jobs.map(
         (j, idx) =>
-          `${idx + 1}. ${j.title} — ${j.companyName} (${j.siteLocation}) · ${j.salaryMin.toLocaleString()}–${j.salaryMax.toLocaleString()} ${j.salaryCurrency}/شهرياً`
+          `${idx + 1}. ${j.title} — ${j.companyName} (${j.siteLocation}) · ${
+            j.includeMonthlyPackage === false
+              ? 'الراتب يُحدد بعد المقابلة'
+              : `${j.salaryMin.toLocaleString()}–${j.salaryMax.toLocaleString()} ${j.salaryCurrency}/شهرياً`
+          }`
       ),
       '',
       `استعراض الوظائف والتقديم في مركزي الوظيفي: ${actionUrl}`,
@@ -611,7 +617,11 @@ export function renderJobAlertDigestEmail(
         <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;">
           <div style="font-weight:700;color:#0f172a;font-size:14px;">${escapeHtml(j.title)}</div>
           <div style="color:#475569;font-size:12px;margin-top:2px;">${escapeHtml(j.companyName)} · ${escapeHtml(j.siteLocation)}</div>
-          <div style="color:#b45309;font-weight:600;font-size:12px;margin-top:4px;">${escapeHtml(j.salaryMin.toLocaleString())} – ${escapeHtml(j.salaryMax.toLocaleString())} ${escapeHtml(j.salaryCurrency)} / شهرياً</div>
+          <div style="color:#b45309;font-weight:600;font-size:12px;margin-top:4px;">${
+            j.includeMonthlyPackage === false
+              ? 'الراتب يُحدد بعد المقابلة'
+              : `${escapeHtml(j.salaryMin.toLocaleString())} – ${escapeHtml(j.salaryMax.toLocaleString())} ${escapeHtml(j.salaryCurrency)} / شهرياً`
+          }</div>
         </td>
       </tr>`
       )
@@ -672,7 +682,11 @@ export function renderJobAlertDigestEmail(
     '',
     ...jobs.map(
       (j, idx) =>
-        `${idx + 1}. ${j.title} — ${j.companyName} (${j.siteLocation}) · ${j.salaryMin.toLocaleString()}–${j.salaryMax.toLocaleString()} ${j.salaryCurrency}/mo`
+        `${idx + 1}. ${j.title} — ${j.companyName} (${j.siteLocation}) · ${
+          j.includeMonthlyPackage === false
+            ? 'Competitive / Undisclosed Package'
+            : `${j.salaryMin.toLocaleString()}–${j.salaryMax.toLocaleString()} ${j.salaryCurrency}/mo`
+        }`
     ),
     '',
     `Open your Career Hub to review & apply: ${actionUrl}`,
@@ -685,7 +699,11 @@ export function renderJobAlertDigestEmail(
       <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;">
         <div style="font-weight:700;color:#0f172a;font-size:14px;">${escapeHtml(j.title)}</div>
         <div style="color:#475569;font-size:12px;margin-top:2px;">${escapeHtml(j.companyName)} · ${escapeHtml(j.siteLocation)}</div>
-        <div style="color:#b45309;font-weight:600;font-size:12px;margin-top:4px;">${escapeHtml(j.salaryMin.toLocaleString())} – ${escapeHtml(j.salaryMax.toLocaleString())} ${escapeHtml(j.salaryCurrency)} / month</div>
+        <div style="color:#b45309;font-weight:600;font-size:12px;margin-top:4px;">${
+          j.includeMonthlyPackage === false
+            ? 'Competitive / Undisclosed Package'
+            : `${escapeHtml(j.salaryMin.toLocaleString())} – ${escapeHtml(j.salaryMax.toLocaleString())} ${escapeHtml(j.salaryCurrency)} / month`
+        }</div>
       </td>
     </tr>`
     )

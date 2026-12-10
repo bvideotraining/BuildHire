@@ -824,3 +824,187 @@ export async function deleteResumeBankExtractionRow(rowId: string): Promise<void
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export interface EmployerManualExtendedDetailsInput {
+  phoneNo: string;
+  educationDegree: string;
+  universityName: string;
+  graduationYear: string;
+  courses: string;
+  totalYearsExperience: string;
+  skillsLanguage: string;
+  skillsSoft: string;
+  skillsTechnical: string;
+  duties: string;
+  achievements: string;
+}
+
+export async function saveEmployerManualApplicantFromDirectory(params: {
+  resumeDoc: EmployerResumeDoc;
+  existingExtraction?: ResumeBankExtractionRow | null;
+  intake: SanitizedEmployerManualIntake;
+  extendedFields: EmployerManualExtendedDetailsInput;
+  actorUid: string;
+}): Promise<{
+  updatedResumeDoc: EmployerResumeDoc;
+  updatedExtractionRow: ResumeBankExtractionRow | null;
+}> {
+  const cleanActorUid = sanitizeId(params.actorUid);
+  const cleanResumeId = sanitizeId(params.resumeDoc.id);
+
+  await updateEmployerManualResumeIntake({
+    resumeId: cleanResumeId,
+    intake: params.intake,
+    actorUid: cleanActorUid,
+    syncExtractedRow: null,
+  });
+
+  const updatedResumeDoc: EmployerResumeDoc = {
+    ...params.resumeDoc,
+    id: cleanResumeId,
+    candidateNameHint: params.intake.candidateNameHint,
+    companyName: params.intake.companyName,
+    notes: params.intake.notes,
+    jobTitle: params.intake.jobTitle,
+    dateOfBirth: params.intake.dateOfBirth,
+    age: params.intake.age,
+    ageYears: params.intake.ageYears,
+    area: params.intake.area,
+    city: params.intake.city,
+    educationMajor: params.intake.educationMajor,
+    experiences: params.intake.experiences,
+    englishLevel: params.intake.englishLevel,
+    softwareSkills: params.intake.softwareSkills,
+  };
+
+  const cleanExtended = sanitizeManualSheetFields({
+    phoneNo: params.extendedFields.phoneNo,
+    educationDegree: params.extendedFields.educationDegree,
+    universityName: params.extendedFields.universityName,
+    graduationYear: params.extendedFields.graduationYear,
+    courses: params.extendedFields.courses,
+    totalYearsExperience: params.extendedFields.totalYearsExperience,
+    skillsLanguage: params.extendedFields.skillsLanguage,
+    skillsSoft: params.extendedFields.skillsSoft,
+    skillsTechnical: params.extendedFields.skillsTechnical,
+    duties: params.extendedFields.duties,
+    achievements: params.extendedFields.achievements,
+  });
+
+  const hasAnyExtendedValue = Boolean(
+    cleanExtended.phoneNo ||
+      cleanExtended.educationDegree ||
+      cleanExtended.universityName ||
+      cleanExtended.graduationYear ||
+      cleanExtended.courses ||
+      cleanExtended.totalYearsExperience ||
+      cleanExtended.skillsLanguage ||
+      cleanExtended.skillsSoft ||
+      cleanExtended.skillsTechnical ||
+      cleanExtended.duties ||
+      cleanExtended.achievements
+  );
+
+  let updatedExtractionRow: ResumeBankExtractionRow | null = params.existingExtraction ?? null;
+
+  const deterministicRowId = sanitizeId(`rbk_emp_${cleanResumeId}`);
+  let targetExisting = params.existingExtraction ?? null;
+  if (!targetExisting) {
+    const directSnap = await getDoc(doc(db, 'resumeBankExtractions', deterministicRowId)).catch(
+      () => null
+    );
+    if (directSnap && directSnap.exists()) {
+      targetExisting = mapExtractionDocSnapshot(
+        directSnap.id,
+        directSnap.data() as ResumeBankExtractionFirestoreDoc
+      ).row;
+    }
+  }
+
+  if (targetExisting) {
+    const syncPatch = buildExtractedRowIntakeSyncPatch(targetExisting, params.intake);
+    const mergedLanguages = cleanExtended.skillsLanguage
+      ? cleanExtended.skillsLanguage
+      : syncPatch.skillsLanguage ?? targetExisting.skillsLanguage;
+
+    const extractionPatch: Partial<ResumeBankExtractionRow> = {
+      ...syncPatch,
+      phoneNo: cleanExtended.phoneNo,
+      educationDegree: cleanExtended.educationDegree,
+      universityName: cleanExtended.universityName,
+      graduationYear: cleanExtended.graduationYear,
+      courses: cleanExtended.courses,
+      totalYearsExperience: cleanExtended.totalYearsExperience,
+      skillsLanguage: mergedLanguages,
+      skillsSoft: cleanExtended.skillsSoft,
+      skillsTechnical: cleanExtended.skillsTechnical,
+      duties: cleanExtended.duties,
+      achievements: cleanExtended.achievements,
+      updatedByUid: cleanActorUid,
+    };
+
+    try {
+      await updateDoc(doc(db, 'resumeBankExtractions', sanitizeId(targetExisting.id)), {
+        ...extractionPatch,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `resumeBankExtractions/${sanitizeId(targetExisting.id)}`
+      );
+    }
+
+    updatedExtractionRow = {
+      ...targetExisting,
+      ...extractionPatch,
+      updatedAtIso: new Date().toISOString(),
+    };
+  } else if (hasAnyExtendedValue) {
+    const primaryExp = params.intake.experiences[0];
+    const startEndSpan = primaryExp
+      ? [primaryExp.start, primaryExp.end].filter(Boolean).join(' - ')
+      : '';
+    const seededLanguage = cleanExtended.skillsLanguage
+      ? cleanExtended.skillsLanguage
+      : `English (${params.intake.englishLevel})`;
+    const seededSoftware = params.intake.softwareSkills
+      .filter((sw) => sw !== 'None')
+      .join(', ');
+
+    updatedExtractionRow = await saveManualResumeBankExtractionRow({
+      sourceSection: 'EMPLOYER_UPLOADS',
+      sourceResume: updatedResumeDoc,
+      actorUid: cleanActorUid,
+      fields: {
+        applicantName: params.intake.candidateNameHint,
+        dateOfBirth: params.intake.dateOfBirth,
+        age: params.intake.age,
+        phoneNo: cleanExtended.phoneNo,
+        addressArea: params.intake.area,
+        addressCity: params.intake.city,
+        educationDegree: cleanExtended.educationDegree,
+        universityName: cleanExtended.universityName,
+        major: params.intake.educationMajor,
+        graduationYear: cleanExtended.graduationYear,
+        courses: cleanExtended.courses,
+        skillsLanguage: seededLanguage,
+        skillsSoft: cleanExtended.skillsSoft,
+        skillsSoftware: seededSoftware,
+        skillsTechnical: cleanExtended.skillsTechnical,
+        totalYearsExperience: cleanExtended.totalYearsExperience,
+        latestJobTitle: params.intake.jobTitle,
+        companyName: primaryExp?.company || params.intake.companyName,
+        startEndMonthYear: startEndSpan,
+        duties: cleanExtended.duties,
+        achievements: cleanExtended.achievements,
+      },
+    });
+  }
+
+  return {
+    updatedResumeDoc,
+    updatedExtractionRow,
+  };
+}

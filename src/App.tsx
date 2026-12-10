@@ -694,6 +694,7 @@ function BuildHireShell() {
           : activePhase === 'phase9'
             ? [
                 { href: '#admin-users', label: { en: 'Users', ar: 'المستخدمون' } },
+                { href: '#admin-seekers', label: { en: 'Seeker Profiles', ar: 'ملفات الباحثين' } },
                 { href: '#admin-employers', label: { en: 'Employers', ar: 'الشركات' } },
                 { href: '#admin-jobs', label: { en: 'Moderation', ar: 'المراجعة' } },
                 { href: '#admin-cms', label: { en: 'CMS', ar: 'المحتوى' } },

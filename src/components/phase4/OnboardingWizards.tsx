@@ -99,6 +99,8 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
   const [seekerError, setSeekerError] = useState<string | null>(null);
   const [seekerSlugStatus, setSeekerSlugStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [seekerHasSavedProfile, setSeekerHasSavedProfile] = useState(false);
+  const [seekerModerationStatus, setSeekerModerationStatus] = useState<'ACTIVE' | 'SUSPENDED'>('ACTIVE');
+  const [seekerModerationNote, setSeekerModerationNote] = useState('');
   const [seekerForm, setSeekerForm] = useState<Omit<SeekerProfileInput, 'completenessScore'>>({
     displayName: '',
     headline: '',
@@ -144,6 +146,10 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
         const existing = await getSeekerProfile(user.uid);
         if (existing) {
           setSeekerHasSavedProfile(true);
+          setSeekerModerationStatus(
+            existing.moderationStatus === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE'
+          );
+          setSeekerModerationNote(existing.moderationNote ?? '');
           setSeekerForm({
             displayName: existing.displayName,
             headline: existing.headline,
@@ -166,6 +172,8 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
           });
         } else {
           setSeekerHasSavedProfile(false);
+          setSeekerModerationStatus('ACTIVE');
+          setSeekerModerationNote('');
           setSeekerForm((prev) => ({
             ...prev,
             displayName: prev.displayName || userDoc?.displayName || user.displayName || '',
@@ -450,6 +458,22 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                 </div>
               ) : (
                 <>
+                  {seekerModerationStatus === 'SUSPENDED' && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+                      <p className="font-semibold">
+                        {lang === 'en'
+                          ? 'Your seeker profile is currently suspended by Admin moderation.'
+                          : 'ملفك الشخصي موقوف حالياً من قبل إدارة المنصة.'}
+                      </p>
+                      <p className="mt-1 opacity-90">
+                        {lang === 'en'
+                          ? 'While suspended, your profile is hidden from the Talent Directory and Public Profile links.'
+                          : 'أثناء الإيقاف، يكون ملفك مخفياً من دليل الكفاءات وروابط الملفات العامة.'}
+                        {seekerModerationNote ? ` · ${seekerModerationNote}` : ''}
+                      </p>
+                    </div>
+                  )}
+
                   <div id="seeker-section-1" className="space-y-3">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                       1. {seekerSteps[0].label[lang]}
@@ -686,7 +710,8 @@ export function OnboardingWizards({ lang, onPushToast, onScrollToAuth }: Onboard
                         </Label>
                         <Select
                           id="sk-privacy"
-                          value={seekerForm.privacy}
+                          disabled={seekerModerationStatus === 'SUSPENDED'}
+                          value={seekerModerationStatus === 'SUSPENDED' ? 'HIDDEN' : seekerForm.privacy}
                           onChange={(e) =>
                             setSeekerForm((p) => ({
                               ...p,

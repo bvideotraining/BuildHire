@@ -17,6 +17,7 @@ import {
 import { SEED_TALENT } from '../db/seedTalent';
 import {
   db,
+  fetchCatalogModerationConfig,
   handleFirestoreError,
   OperationType,
   type AvailabilityStatus,
@@ -33,6 +34,12 @@ import type { EmailLocale } from './emailTemplates';
 
 import type { StructuredExperienceEntry } from './resumeProfileBuilder';
 import { generateDefaultProfileSlug, sanitizeCustomProfileSlug } from './publicProfile';
+import type { EmployerResumeDoc } from './resumeBankFirestore';
+import type { ResumeBankExtractionRow } from './resumeBankSheet';
+import {
+  mapManualResumeToTalentCard,
+  sortManualResumesNewestFirst,
+} from './manualTalentMapper';
 
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED';
 
@@ -68,7 +75,26 @@ export interface TalentProfileCard {
   resumeTemplateId?: string;
   profileSlug?: string;
   profileThemeId?: string;
-  source: 'firestore' | 'catalog';
+  source: 'firestore' | 'catalog' | 'manual_resume_bank';
+  manualResumeDoc?: EmployerResumeDoc;
+  manualExtractionRow?: ResumeBankExtractionRow | null;
+  phoneNo?: string;
+  dateOfBirth?: string;
+  ageDisplay?: string;
+  area?: string;
+  cityRaw?: string;
+  englishLevel?: string;
+  companyTag?: string;
+  uploadedByName?: string;
+  sourceFileName?: string;
+  educationDegree?: string;
+  universityName?: string;
+  educationMajor?: string;
+  graduationYear?: string;
+  coursesText?: string;
+  dutiesText?: string;
+  achievementsText?: string;
+  extractedPreviewText?: string;
 }
 
 export interface JobInvitationDoc {
@@ -140,59 +166,117 @@ function normalizeToTalentCard(
 export async function fetchTalentDirectory(isEmployerOrAdmin: boolean): Promise<TalentProfileCard[]> {
   const path = 'seekerProfiles';
   let liveCards: TalentProfileCard[] = [];
+  let catalogModeration = { hiddenSeekerUids: [] as string[], deletedSeekerUids: [] as string[] };
 
   try {
     const q = isEmployerOrAdmin
       ? query(collection(db, 'seekerProfiles'), where('privacy', 'in', ['PUBLIC', 'EMPLOYERS_ONLY']))
       : query(collection(db, 'seekerProfiles'), where('privacy', '==', 'PUBLIC'));
-    const snap = await getDocs(q);
-    liveCards = snap.docs.map((d) => {
-      const data = d.data() as SeekerProfileDoc;
-      return normalizeToTalentCard(
-        {
-          uid: data.uid || d.id,
-          displayName: data.displayName,
-          headline: data.headline,
-          jobTitle: data.jobTitle,
-          profileImageUrl: data.profileImageUrl,
-          specialization: data.specialization,
-          yearsExperience: data.yearsExperience,
-          city: data.city,
-          linkedinUrl: data.linkedinUrl,
-          availability: data.availability,
-          willingToRelocate: Boolean(data.willingToRelocate),
-          remoteSiteOk: Boolean(data.remoteSiteOk),
-          shiftWorkOk: Boolean(data.shiftWorkOk),
-          privacy: data.privacy,
-          completenessScore: data.completenessScore,
-          certificationsText: data.certificationsText,
-          skillsText: data.skillsText,
-          summary: data.summary,
-          coreCompetenciesText: data.coreCompetenciesText,
-          experienceText: data.experienceText,
-          experienceEntries: data.experienceEntries,
-          educationText: data.educationText,
-          languagesText: data.languagesText,
-          computerSkillsText: data.computerSkillsText,
-          softSkillsText: data.softSkillsText,
-          technicalSkillsText: data.technicalSkillsText,
-          resumeTemplateId: data.resumeTemplateId,
-          profileSlug:
-            sanitizeCustomProfileSlug(data.profileSlug) ||
-            generateDefaultProfileSlug(data.displayName, data.uid || d.id),
-          profileThemeId: data.profileThemeId,
-          source: 'firestore',
-        },
-        'firestore'
+    const [snap, modConfig] = await Promise.all([
+      getDocs(q),
+      fetchCatalogModerationConfig(),
+    ]);
+    catalogModeration = modConfig;
+    const deletedSet = new Set(modConfig.deletedSeekerUids);
+    liveCards = snap.docs
+      .map((d) => ({ id: d.id, data: d.data() as SeekerProfileDoc }))
+      .filter(({ id, data }) => {
+        const uid = data.uid || id;
+        return data.moderationStatus !== 'SUSPENDED' && !deletedSet.has(uid);
+      })
+      .map(({ id, data }) =>
+        normalizeToTalentCard(
+          {
+            uid: data.uid || id,
+            displayName: data.displayName,
+            headline: data.headline,
+            jobTitle: data.jobTitle,
+            profileImageUrl: data.profileImageUrl,
+            specialization: data.specialization,
+            yearsExperience: data.yearsExperience,
+            city: data.city,
+            linkedinUrl: data.linkedinUrl,
+            availability: data.availability,
+            willingToRelocate: Boolean(data.willingToRelocate),
+            remoteSiteOk: Boolean(data.remoteSiteOk),
+            shiftWorkOk: Boolean(data.shiftWorkOk),
+            privacy: data.privacy,
+            completenessScore: data.completenessScore,
+            certificationsText: data.certificationsText,
+            skillsText: data.skillsText,
+            summary: data.summary,
+            coreCompetenciesText: data.coreCompetenciesText,
+            experienceText: data.experienceText,
+            experienceEntries: data.experienceEntries,
+            educationText: data.educationText,
+            languagesText: data.languagesText,
+            computerSkillsText: data.computerSkillsText,
+            softSkillsText: data.softSkillsText,
+            technicalSkillsText: data.technicalSkillsText,
+            resumeTemplateId: data.resumeTemplateId,
+            profileSlug:
+              sanitizeCustomProfileSlug(data.profileSlug) ||
+              generateDefaultProfileSlug(data.displayName, data.uid || id),
+            profileThemeId: data.profileThemeId,
+            source: 'firestore',
+          },
+          'firestore'
+        )
       );
-    });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 
+  let manualCards: TalentProfileCard[] = [];
+  if (isEmployerOrAdmin) {
+    try {
+      const [empSnap, extSnap] = await Promise.all([
+        getDocs(collection(db, 'employerResumes')),
+        getDocs(
+          query(
+            collection(db, 'resumeBankExtractions'),
+            where('sourceSection', '==', 'EMPLOYER_UPLOADS')
+          )
+        ).catch(() => null),
+      ]);
+
+      const extractionBySourceId = new Map<string, ResumeBankExtractionRow>();
+      const extractionById = new Map<string, ResumeBankExtractionRow>();
+      if (extSnap) {
+        for (const d of extSnap.docs) {
+          const raw = d.data() as ResumeBankExtractionRow;
+          const row: ResumeBankExtractionRow = { ...raw, id: d.id };
+          if (row.sourceResumeId) {
+            extractionBySourceId.set(row.sourceResumeId, row);
+          }
+          extractionById.set(d.id, row);
+        }
+      }
+
+      const empDocs = sortManualResumesNewestFirst(
+        empSnap.docs.map((d) => ({ ...(d.data() as EmployerResumeDoc), id: d.id }))
+      );
+
+      manualCards = empDocs.map((empDoc) => {
+        const linkedExt =
+          extractionBySourceId.get(empDoc.id) ??
+          extractionById.get(`rbk_emp_${empDoc.id}`) ??
+          null;
+        return mapManualResumeToTalentCard(empDoc, linkedExt);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'employerResumes');
+    }
+  }
+
   const liveUids = new Set(liveCards.map((c) => c.uid));
+  const blockedCatalogUids = new Set([
+    ...catalogModeration.hiddenSeekerUids,
+    ...catalogModeration.deletedSeekerUids,
+  ]);
   const catalogCards = SEED_TALENT.filter((c) => {
     if (liveUids.has(c.uid)) return false;
+    if (blockedCatalogUids.has(c.uid)) return false;
     if (!isEmployerOrAdmin && c.privacy !== 'PUBLIC') return false;
     return true;
   }).map((c) =>
@@ -207,7 +291,7 @@ export async function fetchTalentDirectory(isEmployerOrAdmin: boolean): Promise<
     )
   );
 
-  return [...liveCards, ...catalogCards];
+  return [...liveCards, ...manualCards, ...catalogCards];
 }
 
 export async function sendJobInvitation(params: {

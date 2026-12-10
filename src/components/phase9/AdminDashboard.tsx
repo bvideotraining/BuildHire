@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserCheck,
   Users,
   X,
   XCircle,
@@ -36,16 +37,22 @@ import {
   bulkDeleteUsers,
   bulkSuspendUsers,
   bulkToggleUsersVerified,
+  deleteAdminSeekerProfiles,
   deleteJobPostingAdmin,
   fetchAdminDashboardData,
   moderateJobPosting,
+  reactivateAdminSeekerProfiles,
   reconcileAllUserRolesWithFirebase,
+  saveAdminSeekerProfile,
   seedAdminOperationsData,
+  suspendAdminSeekerProfiles,
   syncBatchUserRolesToFirebase,
   toggleUserVerified,
   updateUserModeration,
   verifyEmployerCompany,
   type AdminDashboardSnapshot,
+  type AdminSeekerProfileEditInput,
+  type AdminSeekerProfileRecord,
   type AdminUserRecord,
   type AuditSeverity,
   type UserAccountStatus,
@@ -76,11 +83,13 @@ import { Checkbox, Input, Select } from '../ui/form-controls';
 import { AdminCmsManager } from './AdminCmsManager';
 import { AdminDropdownsEditor } from './AdminDropdownsEditor';
 import { AdminEmailSetupPanel } from './AdminEmailSetupPanel';
+import { AdminSeekerProfilesSection } from './AdminSeekerProfilesSection';
 import { AdminUserDetailsDialog } from './AdminUserDetailsDialog';
 import { SettingsCenter, type SettingsTab } from '../settings/SettingsCenter';
 
 export type AdminTab =
   | 'users'
+  | 'seekers'
   | 'employers'
   | 'jobs'
   | 'logs'
@@ -633,6 +642,133 @@ export function AdminDashboard({
     }
   };
 
+  const handleSaveSeekerProfile = async (
+    target: AdminSeekerProfileRecord,
+    updates: AdminSeekerProfileEditInput
+  ) => {
+    if (!actorUid) return;
+    setBusyKey(`seeker-${target.uid}`);
+    try {
+      await saveAdminSeekerProfile({
+        target,
+        updates,
+        actorUid,
+        actorName,
+      });
+      await loadSnapshot();
+      onPushToast({
+        tone: 'success',
+        title: lang === 'en' ? 'Seeker profile updated' : 'تم تحديث ملف الباحث',
+        message: `${updates.displayName} · ${
+          updates.moderationStatus === 'SUSPENDED'
+            ? lang === 'en'
+              ? 'Suspended & Hidden'
+              : 'موقوف ومخفي'
+            : updates.privacy
+        }`,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Profile update failed' : 'فشل تحديث الملف',
+        message: err instanceof Error ? err.message : 'Could not update seeker profile.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSuspendSeekerProfiles = async (
+    targets: AdminSeekerProfileRecord[],
+    reason: string
+  ) => {
+    if (!actorUid || targets.length === 0) return;
+    setBusyKey(targets.length === 1 ? `seeker-${targets[0].uid}` : 'seeker-bulk');
+    try {
+      const count = await suspendAdminSeekerProfiles({
+        targets,
+        moderationNote: reason,
+        actorUid,
+        actorName,
+      });
+      await loadSnapshot();
+      onPushToast({
+        tone: 'success',
+        title: lang === 'en' ? 'Profile(s) suspended' : 'تم إيقاف الملفات',
+        message:
+          lang === 'en'
+            ? `${count} job seeker profile(s) hidden from Talent Directory.`
+            : `تم إخفاء ${count} ملف باحث عن عمل من دليل الكفاءات.`,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Suspend failed' : 'فشل الإيقاف',
+        message: err instanceof Error ? err.message : 'Could not suspend seeker profile(s).',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleReactivateSeekerProfiles = async (targets: AdminSeekerProfileRecord[]) => {
+    if (!actorUid || targets.length === 0) return;
+    setBusyKey(targets.length === 1 ? `seeker-${targets[0].uid}` : 'seeker-bulk');
+    try {
+      const count = await reactivateAdminSeekerProfiles({
+        targets,
+        actorUid,
+        actorName,
+      });
+      await loadSnapshot();
+      onPushToast({
+        tone: 'success',
+        title: lang === 'en' ? 'Profile(s) reactivated' : 'تمت إعادة تفعيل الملفات',
+        message:
+          lang === 'en'
+            ? `${count} job seeker profile(s) restored to Talent Directory.`
+            : `تمت استعادة ${count} ملف إلى دليل الكفاءات.`,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Reactivate failed' : 'فشلت إعادة التفعيل',
+        message: err instanceof Error ? err.message : 'Could not reactivate seeker profile(s).',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteSeekerProfiles = async (targets: AdminSeekerProfileRecord[]) => {
+    if (!actorUid || targets.length === 0) return;
+    setBusyKey(targets.length === 1 ? `seeker-${targets[0].uid}` : 'seeker-bulk');
+    try {
+      const count = await deleteAdminSeekerProfiles({
+        targets,
+        actorUid,
+        actorName,
+      });
+      await loadSnapshot();
+      onPushToast({
+        tone: 'info',
+        title: lang === 'en' ? 'Profile(s) deleted' : 'تم حذف الملفات',
+        message:
+          lang === 'en'
+            ? `${count} job seeker profile(s) removed from Talent Directory.`
+            : `تم حذف ${count} ملف باحث من دليل الكفاءات.`,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Delete failed' : 'فشل الحذف',
+        message: err instanceof Error ? err.message : 'Could not delete seeker profile(s).',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const employersByOwner = useMemo(() => {
     const map = new Map<string, VerificationStatus>();
     for (const emp of snapshot?.employers ?? []) {
@@ -775,6 +911,12 @@ export function AdminDashboard({
     [snapshot?.cmsBlocks]
   );
 
+  const suspendedSeekerCount = useMemo(
+    () =>
+      (snapshot?.seekerProfiles ?? []).filter((p) => p.moderationStatus === 'SUSPENDED').length,
+    [snapshot?.seekerProfiles]
+  );
+
   return (
     <ProtectedRoute lang={lang} allowedRoles={['ADMIN']} onRequestAuth={onJumpToAuth}>
       <div className="space-y-8">
@@ -792,6 +934,12 @@ export function AdminDashboard({
                   en: `Users (${snapshot?.users.length ?? 0})`,
                   ar: `المستخدمون (${snapshot?.users.length ?? 0})`,
                   icon: <Users className="h-3.5 w-3.5" aria-hidden="true" />,
+                },
+                {
+                  id: 'seekers' as const,
+                  en: `Seeker Profiles (${snapshot?.seekerProfiles.length ?? 0})`,
+                  ar: `ملفات الباحثين (${snapshot?.seekerProfiles.length ?? 0})`,
+                  icon: <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />,
                 },
                 {
                   id: 'employers' as const,
@@ -885,7 +1033,31 @@ export function AdminDashboard({
         </div>
 
         {snapshot && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab('seekers')}
+              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-start transition-colors hover:border-primary/50 hover:bg-secondary/40"
+            >
+              <div className="space-y-0.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  {lang === 'en' ? 'Seeker Profiles' : 'ملفات الباحثين'}
+                </p>
+                <p className="font-mono text-xl font-bold tabular-nums text-foreground">
+                  {snapshot.seekerProfiles.length}
+                </p>
+              </div>
+              <StatusMarker tone={suspendedSeekerCount > 0 ? 'urgent' : 'verified'}>
+                {suspendedSeekerCount > 0
+                  ? lang === 'en'
+                    ? `${suspendedSeekerCount} Suspended`
+                    : `${suspendedSeekerCount} موقوف`
+                  : lang === 'en'
+                    ? 'All Active'
+                    : 'الكل نشط'}
+              </StatusMarker>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -1028,6 +1200,18 @@ export function AdminDashboard({
               </Button>
               <Button
                 size="sm"
+                variant={activeTab === 'seekers' ? 'default' : 'outline'}
+                onClick={() => setActiveTab('seekers')}
+              >
+                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {lang === 'en'
+                    ? `Seekers (${snapshot?.seekerProfiles.length ?? 0})`
+                    : `الباحثون (${snapshot?.seekerProfiles.length ?? 0})`}
+                </span>
+              </Button>
+              <Button
+                size="sm"
                 variant={activeTab === 'jobs' ? 'default' : 'outline'}
                 onClick={() => setActiveTab('jobs')}
               >
@@ -1043,6 +1227,7 @@ export function AdminDashboard({
 
           {(adminSearch.trim().length > 0 || userStatusFilter !== 'ALL') &&
             activeTab !== 'users' &&
+            activeTab !== 'seekers' &&
             activeTab !== 'jobs' && (
             <Card>
               <CardHeader className="pb-3">
@@ -1626,6 +1811,21 @@ export function AdminDashboard({
                   </Table>
                 )}
               </section>
+            )}
+
+            {/* TAB 2: JOB SEEKERS' PROFILE MODERATION */}
+            {activeTab === 'seekers' && (
+              <AdminSeekerProfilesSection
+                lang={lang}
+                profiles={snapshot?.seekerProfiles ?? []}
+                busyKey={busyKey}
+                searchQuery={adminSearch}
+                onSearchQueryChange={setAdminSearch}
+                onSaveProfile={handleSaveSeekerProfile}
+                onSuspendProfiles={handleSuspendSeekerProfiles}
+                onReactivateProfiles={handleReactivateSeekerProfiles}
+                onDeleteProfiles={handleDeleteSeekerProfiles}
+              />
             )}
 
             {/* TAB 3: VERIFY EMPLOYER ACCOUNTS */}

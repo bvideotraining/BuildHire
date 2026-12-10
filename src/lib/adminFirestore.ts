@@ -24,14 +24,31 @@ import { SEED_JOBS } from '../db/seedData';
 import {
   auth,
   db,
+  fetchCatalogModerationConfig,
   handleFirestoreError,
   OperationType,
   recordUserActivity,
+  type AvailabilityStatus,
   type EmployerCompanyDoc,
   type PrimaryRole,
+  type ProfilePrivacy,
+  type SeekerProfileDoc,
+  type SpecializationTrack,
   type UserPublicDoc,
   type VerificationStatus,
 } from './firebase';
+import {
+  buildReactivatedProfilePatch,
+  buildSuspendedProfilePatch,
+  computeSeekerProfileCompleteness,
+  isCatalogSeekerUid,
+  joinAdminSeekerProfiles,
+  mergeCatalogModerationIds,
+  type AdminSeekerProfileItem,
+  type SeekerModerationStatus,
+} from './seekerModeration';
+import { sanitizeLinkedinProfileUrl } from './resumeProfileBuilder';
+import { generateDefaultProfileSlug, sanitizeCustomProfileSlug } from './publicProfile';
 import {
   computeAdminSyncPlan,
   shouldGrantAdminRecord,
@@ -53,6 +70,8 @@ export type AuditActionType =
   | 'EMPLOYER_REJECTED'
   | 'JOB_MODERATED'
   | 'JOB_DELETED'
+  | 'SEEKER_PROFILE_MODERATED'
+  | 'SEEKER_PROFILE_DELETED'
   | 'CMS_UPDATED'
   | 'QUESTION_PUBLISHED'
   | 'CERTIFICATE_REVOKED'
@@ -87,10 +106,13 @@ export interface PlatformMetricDoc extends SeedPlatformMetric {
   updatedAt?: Timestamp;
 }
 
+export type AdminSeekerProfileRecord = AdminSeekerProfileItem;
+
 export interface AdminDashboardSnapshot {
   users: AdminUserRecord[];
   employers: EmployerCompanyDoc[];
   jobs: JobDoc[];
+  seekerProfiles: AdminSeekerProfileRecord[];
   applicationsCount: number;
   certificatesCount: number;
   auditLogs: AuditLogDoc[];
@@ -162,6 +184,8 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardSnapshot>
       usersSnap,
       employersSnap,
       jobsSnap,
+      seekersSnap,
+      catalogMod,
       appsSnap,
       certsSnap,
       logsSnap,
@@ -171,6 +195,8 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardSnapshot>
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'employerCompanies')),
       getDocs(collection(db, 'jobs')),
+      getDocs(collection(db, 'seekerProfiles')),
+      fetchCatalogModerationConfig(),
       getDocs(collection(db, 'applications')),
       getDocs(collection(db, 'assessmentCertificates')),
       getDocs(collection(db, 'auditLogs')),
@@ -277,10 +303,20 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardSnapshot>
       (a, b) => a.sortOrder - b.sortOrder
     );
 
+    const liveSeekerDocs = seekersSnap.docs.map((d) => {
+      const data = d.data() as SeekerProfileDoc;
+      return {
+        ...data,
+        uid: data.uid || d.id,
+      };
+    });
+    const seekerProfiles = joinAdminSeekerProfiles(liveSeekerDocs, users, catalogMod);
+
     return {
       users,
       employers,
       jobs: [...liveJobs, ...catalogJobs],
+      seekerProfiles,
       applicationsCount: appsSnap.size,
       certificatesCount: certsSnap.size,
       auditLogs,
@@ -995,5 +1031,451 @@ export async function seedAdminOperationsData(params: {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'batch-admin-seed');
+  }
+}
+
+export interface AdminSeekerProfileEditInput {
+  displayName: string;
+  headline: string;
+  jobTitle?: string;
+  specialization: SpecializationTrack;
+  yearsExperience: number;
+  city: string;
+  availability: AvailabilityStatus;
+  privacy: ProfilePrivacy;
+  moderationStatus: SeekerModerationStatus;
+  moderationNote?: string;
+  skillsText: string;
+  certificationsText: string;
+  languagesText?: string;
+  summary?: string;
+  educationText?: string;
+  experienceText?: string;
+  linkedinUrl?: string;
+  willingToRelocate: boolean;
+  remoteSiteOk: boolean;
+  shiftWorkOk: boolean;
+}
+
+function dispatchSeekerProfilesUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('buildhire:profile-updated'));
+  }
+}
+
+async function syncCatalogModerationState(
+  actorUid: string,
+  updater: (
+    current: { hiddenSeekerUids: string[]; deletedSeekerUids: string[] }
+  ) => { hiddenSeekerUids: string[]; deletedSeekerUids: string[] }
+): Promise<void> {
+  const current = await fetchCatalogModerationConfig();
+  const next = updater(current);
+  await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
+    id: 'catalogModeration',
+    hiddenSeekerUids: next.hiddenSeekerUids,
+    deletedSeekerUids: next.deletedSeekerUids,
+    updatedByUid: actorUid,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function saveAdminSeekerProfile(params: {
+  target: AdminSeekerProfileRecord;
+  updates: AdminSeekerProfileEditInput;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const uid = params.target.uid;
+  const path = `seekerProfiles/${uid}`;
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    const ref = doc(db, 'seekerProfiles', uid);
+    const snap = await getDoc(ref);
+    const existing = snap.exists() ? (snap.data() as SeekerProfileDoc) : null;
+
+    const cleanName = (params.updates.displayName.trim() || params.target.displayName || 'Job Seeker').slice(0, 120);
+    const cleanHeadline = (params.updates.headline.trim() || params.target.headline || 'Construction Specialist').slice(0, 180);
+    const cleanJobTitle = (params.updates.jobTitle ?? params.target.jobTitle ?? '').trim().slice(0, 140);
+    const cleanCity = (params.updates.city.trim() || params.target.city || 'Cairo').slice(0, 100);
+    const cleanSpec = (params.updates.specialization.trim() || params.target.specialization || 'SITE_ENGINEERING').slice(0, 80);
+    const cleanAvail = (params.updates.availability.trim() || params.target.availability || 'IMMEDIATE').slice(0, 60);
+    const cleanYears = Math.max(0, Math.min(60, Number(params.updates.yearsExperience) || 0));
+    const cleanSkills = params.updates.skillsText.trim().slice(0, 600);
+    const cleanCerts = params.updates.certificationsText.trim().slice(0, 500);
+    const cleanModStatus: SeekerModerationStatus =
+      params.updates.moderationStatus === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
+    const cleanModNote = (params.updates.moderationNote ?? '').trim().slice(0, 300);
+
+    const requestedPrivacy: ProfilePrivacy = params.updates.privacy;
+    const effectivePrivacy: ProfilePrivacy =
+      cleanModStatus === 'SUSPENDED' ? 'HIDDEN' : requestedPrivacy;
+    const preSuspendPrivacy: ProfilePrivacy =
+      cleanModStatus === 'SUSPENDED'
+        ? requestedPrivacy !== 'HIDDEN'
+          ? requestedPrivacy
+          : existing?.preSuspendPrivacy && existing.preSuspendPrivacy !== 'HIDDEN'
+            ? existing.preSuspendPrivacy
+            : params.target.privacy !== 'HIDDEN'
+              ? params.target.privacy
+              : 'PUBLIC'
+        : effectivePrivacy !== 'HIDDEN'
+          ? effectivePrivacy
+          : existing?.preSuspendPrivacy ?? 'PUBLIC';
+
+    const completenessScore = computeSeekerProfileCompleteness({
+      displayName: cleanName,
+      headline: cleanHeadline,
+      specialization: cleanSpec,
+      yearsExperience: cleanYears,
+      city: cleanCity,
+      availability: cleanAvail,
+      skillsText: cleanSkills,
+      certificationsText: cleanCerts,
+      privacy: effectivePrivacy,
+    });
+
+    const slug =
+      sanitizeCustomProfileSlug(existing?.profileSlug || params.target.profileSlug) ||
+      generateDefaultProfileSlug(cleanName, uid);
+
+    const basePayload: Record<string, unknown> = {
+      uid,
+      displayName: cleanName,
+      headline: cleanHeadline,
+      specialization: cleanSpec,
+      yearsExperience: cleanYears,
+      city: cleanCity,
+      availability: cleanAvail,
+      willingToRelocate: Boolean(params.updates.willingToRelocate),
+      remoteSiteOk: Boolean(params.updates.remoteSiteOk),
+      shiftWorkOk: Boolean(params.updates.shiftWorkOk),
+      privacy: effectivePrivacy,
+      completenessScore,
+      certificationsText: cleanCerts,
+      skillsText: cleanSkills,
+      profileSlug: slug,
+      profileThemeId: existing?.profileThemeId || params.target.profileThemeId || 'cobalt-horizon',
+      moderationStatus: cleanModStatus,
+      preSuspendPrivacy,
+      moderationNote: cleanModNote,
+    };
+
+    if (cleanJobTitle || existing?.jobTitle !== undefined) {
+      basePayload.jobTitle = cleanJobTitle;
+    }
+    const cleanLinkedin = sanitizeLinkedinProfileUrl(params.updates.linkedinUrl ?? '');
+    if (cleanLinkedin || existing?.linkedinUrl !== undefined) {
+      basePayload.linkedinUrl = cleanLinkedin;
+    }
+    const cleanSummary = (params.updates.summary ?? '').trim().slice(0, 1500);
+    if (cleanSummary || existing?.summary !== undefined) {
+      basePayload.summary = cleanSummary;
+    }
+    const cleanLanguages = (params.updates.languagesText ?? '').trim().slice(0, 400);
+    if (cleanLanguages || existing?.languagesText !== undefined) {
+      basePayload.languagesText = cleanLanguages;
+    }
+    const cleanEducation = (params.updates.educationText ?? '').trim().slice(0, 1500);
+    if (cleanEducation || existing?.educationText !== undefined) {
+      basePayload.educationText = cleanEducation;
+    }
+    const cleanExperience = (params.updates.experienceText ?? '').trim().slice(0, 4000);
+    if (cleanExperience || existing?.experienceText !== undefined) {
+      basePayload.experienceText = cleanExperience;
+    }
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...basePayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...basePayload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (isCatalogSeekerUid(uid)) {
+      await syncCatalogModerationState(verifiedActorUid, (cur) =>
+        cleanModStatus === 'SUSPENDED' || effectivePrivacy === 'HIDDEN'
+          ? mergeCatalogModerationIds(cur, { hideUid: uid })
+          : mergeCatalogModerationIds(cur, { restoreUid: uid })
+      );
+    }
+
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'SEEKER_PROFILE_MODERATED',
+      targetCollection: 'seekerProfiles',
+      targetId: uid,
+      summary: `Edited seeker profile "${cleanName}" (${uid}) -> privacy=${effectivePrivacy}, status=${cleanModStatus}`,
+      severity: cleanModStatus === 'SUSPENDED' ? 'WARNING' : 'INFO',
+    });
+
+    if (!isCatalogSeekerUid(uid)) {
+      void recordUserActivity({
+        userUid: uid,
+        category: 'PROFILE_UPDATE',
+        title:
+          cleanModStatus === 'SUSPENDED'
+            ? 'Job seeker profile suspended by admin moderation'
+            : 'Job seeker profile updated by admin moderation',
+        detail: `Updated by ${params.actorName}${cleanModNote ? ` · ${cleanModNote}` : ''}`,
+      });
+    }
+
+    dispatchSeekerProfilesUpdated();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function suspendAdminSeekerProfiles(params: {
+  targets: AdminSeekerProfileRecord[];
+  moderationNote?: string;
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  if (params.targets.length === 0) return 0;
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    let catalogState = await fetchCatalogModerationConfig();
+    let catalogChanged = false;
+
+    for (const target of params.targets) {
+      const ref = doc(db, 'seekerProfiles', target.uid);
+      const snap = await getDoc(ref);
+      const existing = snap.exists() ? (snap.data() as SeekerProfileDoc) : null;
+      const patch = buildSuspendedProfilePatch(
+        existing?.privacy ?? target.privacy,
+        existing?.preSuspendPrivacy ?? target.preSuspendPrivacy,
+        params.moderationNote
+      );
+
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          uid: target.uid,
+          displayName: target.displayName.slice(0, 120),
+          headline: target.headline.slice(0, 180),
+          specialization: target.specialization.slice(0, 80),
+          yearsExperience: Math.max(0, Math.min(60, Number(target.yearsExperience) || 0)),
+          city: target.city.slice(0, 100),
+          availability: target.availability.slice(0, 60),
+          willingToRelocate: Boolean(target.willingToRelocate),
+          remoteSiteOk: Boolean(target.remoteSiteOk),
+          shiftWorkOk: Boolean(target.shiftWorkOk),
+          completenessScore: target.completenessScore,
+          certificationsText: target.certificationsText.slice(0, 500),
+          skillsText: target.skillsText.slice(0, 600),
+          profileSlug:
+            sanitizeCustomProfileSlug(target.profileSlug) ||
+            generateDefaultProfileSlug(target.displayName, target.uid),
+          profileThemeId: target.profileThemeId || 'cobalt-horizon',
+          ...patch,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (isCatalogSeekerUid(target.uid)) {
+        catalogState = mergeCatalogModerationIds(catalogState, { hideUid: target.uid });
+        catalogChanged = true;
+      } else {
+        void recordUserActivity({
+          userUid: target.uid,
+          category: 'PROFILE_UPDATE',
+          title: 'Job seeker profile suspended and hidden from Talent Directory',
+          detail: `Suspended by ${params.actorName}${patch.moderationNote ? ` · ${patch.moderationNote}` : ''}`,
+        });
+      }
+    }
+
+    if (catalogChanged) {
+      await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
+        id: 'catalogModeration',
+        hiddenSeekerUids: catalogState.hiddenSeekerUids,
+        deletedSeekerUids: catalogState.deletedSeekerUids,
+        updatedByUid: verifiedActorUid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const preview = params.targets
+      .slice(0, 5)
+      .map((t) => t.displayName || t.uid)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'SEEKER_PROFILE_MODERATED',
+      targetCollection: 'seekerProfiles',
+      targetId: params.targets.length === 1 ? params.targets[0].uid : 'bulk-seeker-suspend',
+      summary: `Suspended & hid ${params.targets.length} seeker profile(s) from Talent Directory: ${preview}`.slice(
+        0,
+        400
+      ),
+      severity: 'WARNING',
+    });
+
+    dispatchSeekerProfilesUpdated();
+    return params.targets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'seekerProfiles/suspend');
+  }
+}
+
+export async function reactivateAdminSeekerProfiles(params: {
+  targets: AdminSeekerProfileRecord[];
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  if (params.targets.length === 0) return 0;
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    let catalogState = await fetchCatalogModerationConfig();
+    let catalogChanged = false;
+
+    for (const target of params.targets) {
+      const ref = doc(db, 'seekerProfiles', target.uid);
+      const snap = await getDoc(ref);
+      const existing = snap.exists() ? (snap.data() as SeekerProfileDoc) : null;
+      const patch = buildReactivatedProfilePatch(
+        existing?.preSuspendPrivacy ?? target.preSuspendPrivacy,
+        existing?.privacy ?? target.privacy
+      );
+
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (isCatalogSeekerUid(target.uid)) {
+        catalogState = mergeCatalogModerationIds(catalogState, { restoreUid: target.uid });
+        catalogChanged = true;
+      } else {
+        void recordUserActivity({
+          userUid: target.uid,
+          category: 'PROFILE_UPDATE',
+          title: 'Job seeker profile reactivated in Talent Directory',
+          detail: `Reactivated by ${params.actorName} (${patch.privacy})`,
+        });
+      }
+    }
+
+    if (catalogChanged) {
+      await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
+        id: 'catalogModeration',
+        hiddenSeekerUids: catalogState.hiddenSeekerUids,
+        deletedSeekerUids: catalogState.deletedSeekerUids,
+        updatedByUid: verifiedActorUid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const preview = params.targets
+      .slice(0, 5)
+      .map((t) => t.displayName || t.uid)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'SEEKER_PROFILE_MODERATED',
+      targetCollection: 'seekerProfiles',
+      targetId: params.targets.length === 1 ? params.targets[0].uid : 'bulk-seeker-reactivate',
+      summary: `Reactivated ${params.targets.length} seeker profile(s) in Talent Directory: ${preview}`.slice(
+        0,
+        400
+      ),
+      severity: 'INFO',
+    });
+
+    dispatchSeekerProfilesUpdated();
+    return params.targets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'seekerProfiles/reactivate');
+  }
+}
+
+export async function deleteAdminSeekerProfiles(params: {
+  targets: AdminSeekerProfileRecord[];
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  if (params.targets.length === 0) return 0;
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    let catalogState = await fetchCatalogModerationConfig();
+    let catalogChanged = false;
+
+    for (let i = 0; i < params.targets.length; i += 200) {
+      const chunk = params.targets.slice(i, i + 200);
+      const batch = writeBatch(db);
+      for (const target of chunk) {
+        batch.delete(doc(db, 'seekerProfiles', target.uid));
+        if (isCatalogSeekerUid(target.uid)) {
+          catalogState = mergeCatalogModerationIds(catalogState, { deleteUid: target.uid });
+          catalogChanged = true;
+        }
+      }
+      await batch.commit();
+    }
+
+    if (catalogChanged) {
+      await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
+        id: 'catalogModeration',
+        hiddenSeekerUids: catalogState.hiddenSeekerUids,
+        deletedSeekerUids: catalogState.deletedSeekerUids,
+        updatedByUid: verifiedActorUid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const target of params.targets) {
+      if (!isCatalogSeekerUid(target.uid)) {
+        void recordUserActivity({
+          userUid: target.uid,
+          category: 'PROFILE_UPDATE',
+          title: 'Job seeker profile deleted by admin moderation',
+          detail: `Removed from Talent Directory by ${params.actorName}`,
+        });
+      }
+    }
+
+    const preview = params.targets
+      .slice(0, 5)
+      .map((t) => t.displayName || t.uid)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'SEEKER_PROFILE_DELETED',
+      targetCollection: 'seekerProfiles',
+      targetId: params.targets.length === 1 ? params.targets[0].uid : 'bulk-seeker-delete',
+      summary: `Deleted ${params.targets.length} job seeker profile(s) from Talent Directory: ${preview}`.slice(
+        0,
+        400
+      ),
+      severity: 'CRITICAL',
+    });
+
+    dispatchSeekerProfilesUpdated();
+    return params.targets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'seekerProfiles/delete');
   }
 }

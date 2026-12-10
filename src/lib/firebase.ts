@@ -303,12 +303,20 @@ export interface SeekerProfileInput {
   profileThemeId?: string;
   defaultExpectedSalary?: number;
   defaultCoverPitch?: string;
+  moderationStatus?: 'ACTIVE' | 'SUSPENDED';
+  preSuspendPrivacy?: ProfilePrivacy;
+  moderationNote?: string;
 }
 
 export interface SeekerProfileDoc extends SeekerProfileInput {
   uid: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface CatalogModerationConfig {
+  hiddenSeekerUids: string[];
+  deletedSeekerUids: string[];
 }
 
 export interface EmployerCompanyInput {
@@ -813,6 +821,29 @@ export async function isProfileSlugAvailable(
   }
 }
 
+export async function fetchCatalogModerationConfig(): Promise<CatalogModerationConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'siteConfig', 'catalogModeration'));
+    if (!snap.exists()) {
+      return { hiddenSeekerUids: [], deletedSeekerUids: [] };
+    }
+    const data = snap.data() as {
+      hiddenSeekerUids?: unknown;
+      deletedSeekerUids?: unknown;
+    };
+    return {
+      hiddenSeekerUids: Array.isArray(data.hiddenSeekerUids)
+        ? data.hiddenSeekerUids.filter((id): id is string => typeof id === 'string')
+        : [],
+      deletedSeekerUids: Array.isArray(data.deletedSeekerUids)
+        ? data.deletedSeekerUids.filter((id): id is string => typeof id === 'string')
+        : [],
+    };
+  } catch {
+    return { hiddenSeekerUids: [], deletedSeekerUids: [] };
+  }
+}
+
 export async function getPublicSeekerProfileBySlugOrUid(
   slugOrUid: string,
   options?: { currentUid?: string | null; isEmployerOrAdmin?: boolean }
@@ -861,6 +892,9 @@ export async function getPublicSeekerProfileBySlugOrUid(
     if (!snap.empty) {
       const docSnap = snap.docs[0];
       const data = docSnap.data() as SeekerProfileDoc;
+      if (data.moderationStatus === 'SUSPENDED') {
+        return { profile: null, visibilityStatus: 'RESTRICTED' };
+      }
       return { profile: { ...data, uid: data.uid || docSnap.id }, visibilityStatus: 'FOUND' };
     }
   } catch {
@@ -880,6 +914,9 @@ export async function getPublicSeekerProfileBySlugOrUid(
       if (!snap.empty) {
         const docSnap = snap.docs[0];
         const data = docSnap.data() as SeekerProfileDoc;
+        if (data.moderationStatus === 'SUSPENDED') {
+          return { profile: null, visibilityStatus: 'RESTRICTED' };
+        }
         return { profile: { ...data, uid: data.uid || docSnap.id }, visibilityStatus: 'FOUND' };
       }
     } catch {
@@ -893,10 +930,13 @@ export async function getPublicSeekerProfileBySlugOrUid(
       const directSnap = await getDoc(doc(db, 'seekerProfiles', rawTarget));
       if (directSnap.exists()) {
         const data = directSnap.data() as SeekerProfileDoc;
+        if (data.moderationStatus === 'SUSPENDED' && options?.currentUid !== (data.uid || directSnap.id)) {
+          return { profile: null, visibilityStatus: 'RESTRICTED' };
+        }
         return { profile: { ...data, uid: data.uid || directSnap.id }, visibilityStatus: 'FOUND' };
       }
     } catch {
-      // Likely permission-denied because profile is EMPLOYERS_ONLY/HIDDEN and visitor is guest
+      // Likely permission-denied because profile is EMPLOYERS_ONLY/HIDDEN/SUSPENDED and visitor is guest
       return { profile: null, visibilityStatus: 'RESTRICTED' };
     }
   }
@@ -910,6 +950,13 @@ export async function getPublicSeekerProfileBySlugOrUid(
     );
   });
   if (seedMatch) {
+    const catalogMod = await fetchCatalogModerationConfig();
+    if (catalogMod.deletedSeekerUids.includes(seedMatch.uid)) {
+      return { profile: null, visibilityStatus: 'NOT_FOUND' };
+    }
+    if (catalogMod.hiddenSeekerUids.includes(seedMatch.uid)) {
+      return { profile: null, visibilityStatus: 'RESTRICTED' };
+    }
     if (seedMatch.privacy === 'PUBLIC' || options?.isEmployerOrAdmin) {
       return {
         profile: {
@@ -986,7 +1033,7 @@ export async function saveSeekerProfile(
       willingToRelocate: Boolean(payload.willingToRelocate),
       remoteSiteOk: Boolean(payload.remoteSiteOk),
       shiftWorkOk: Boolean(payload.shiftWorkOk),
-      privacy: payload.privacy,
+      privacy: existing?.moderationStatus === 'SUSPENDED' ? 'HIDDEN' : payload.privacy,
       completenessScore: Math.max(0, Math.min(100, Math.round(payload.completenessScore))),
       certificationsText: payload.certificationsText.trim().slice(0, 500),
       skillsText: (mergedSkills || payload.skillsText.trim()).slice(0, 600),

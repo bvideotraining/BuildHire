@@ -4,8 +4,11 @@ import {
   CheckCircle2,
   ExternalLink,
   Eye,
+  FileText,
   MapPin,
   MessageSquare,
+  Pencil,
+  Phone,
   RotateCcw,
   Search,
   Send,
@@ -43,7 +46,12 @@ import {
   resolveEffectiveProfileSlug,
 } from '../../lib/publicProfile';
 import { formatNotificationOutcomeSummary } from '../../lib/notificationService';
+import { buildExperienceSummaryLine } from '../../lib/manualTalentMapper';
+import type { EmployerResumeDoc } from '../../lib/resumeBankFirestore';
+import type { ResumeBankDocumentItem } from '../../lib/resumeBankPdf';
 import { ProtectedRoute } from '../phase4/ProtectedRoute';
+import { ResumeViewerModal } from '../resume-bank/ResumeViewerModal';
+import { ManualTalentEditDialog } from './ManualTalentEditDialog';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { Dialog, Skeleton, type ToastItem } from '../ui/feedback-data';
@@ -108,6 +116,7 @@ function TalentDirectoryInner({
   const [loading, setLoading] = useState(true);
 
   const [keyword, setKeyword] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'SEEKERS' | 'MANUAL_BANK'>('ALL');
   const [specialization, setSpecialization] = useState('ALL');
   const [availability, setAvailability] = useState<'ALL' | AvailabilityStatus>('ALL');
   const [certFilter, setCertFilter] = useState<string>('ALL');
@@ -115,6 +124,8 @@ function TalentDirectoryInner({
 
   const [inviteCandidate, setInviteCandidate] = useState<TalentProfileCard | null>(null);
   const [detailCandidate, setDetailCandidate] = useState<TalentProfileCard | null>(null);
+  const [editingManualCandidate, setEditingManualCandidate] = useState<TalentProfileCard | null>(null);
+  const [viewerItem, setViewerItem] = useState<ResumeBankDocumentItem | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<string>('');
   const [inviteCandidateEmail, setInviteCandidateEmail] = useState('');
   const [inviteMessage, setInviteMessage] = useState('');
@@ -122,58 +133,71 @@ function TalentDirectoryInner({
   const [sendingInvite, setSendingInvite] = useState(false);
   const [openingThreadUid, setOpeningThreadUid] = useState<string | null>(null);
 
+  const canEditManualApplicants =
+    effectiveRole === 'EMPLOYER' || effectiveRole === 'ADMIN';
+
   useEffect(() => {
     if (!user?.uid) return;
     let active = true;
-    setLoading(true);
     const isEmployerOrAdmin = effectiveRole === 'EMPLOYER' || effectiveRole === 'ADMIN';
 
-    Promise.all([
-      fetchTalentDirectory(isEmployerOrAdmin),
-      fetchEmployerJobs(user.uid),
-      fetchEmployerInvitations(user.uid),
-      getEmployerCompany(user.uid),
-    ])
-      .then(([directory, myJobs, myInvites, companyDoc]) => {
-        if (!active) return;
-        setCandidates(directory);
-        setInvitations(myInvites);
-        if (companyDoc?.name) {
-          setCompanyName(companyDoc.name);
-        }
+    const loadDirectory = (showSkeleton: boolean) => {
+      if (showSkeleton) setLoading(true);
+      Promise.all([
+        fetchTalentDirectory(isEmployerOrAdmin),
+        fetchEmployerJobs(user.uid),
+        fetchEmployerInvitations(user.uid),
+        getEmployerCompany(user.uid),
+      ])
+        .then(([directory, myJobs, myInvites, companyDoc]) => {
+          if (!active) return;
+          setCandidates(directory);
+          setInvitations(myInvites);
+          if (companyDoc?.name) {
+            setCompanyName(companyDoc.name);
+          }
 
-        const publishedMine = myJobs
-          .filter((j: JobDoc) => j.status === 'PUBLISHED')
-          .map((j) => ({
+          const publishedMine = myJobs
+            .filter((j: JobDoc) => j.status === 'PUBLISHED')
+            .map((j) => ({
+              id: j.id,
+              title: j.title,
+              companyName: j.companyName,
+              isLive: true,
+            }));
+
+          const liveIds = new Set(publishedMine.map((j) => j.id));
+          const catalogJobs = SEED_JOBS.filter((j) => !liveIds.has(j.id)).map((j) => ({
             id: j.id,
             title: j.title,
-            companyName: j.companyName,
-            isLive: true,
+            companyName: companyDoc?.name || j.companyName,
+            isLive: false,
           }));
 
-        const liveIds = new Set(publishedMine.map((j) => j.id));
-        const catalogJobs = SEED_JOBS.filter((j) => !liveIds.has(j.id)).map((j) => ({
-          id: j.id,
-          title: j.title,
-          companyName: companyDoc?.name || j.companyName,
-          isLive: false,
-        }));
+          const combinedJobs = [...publishedMine, ...catalogJobs];
+          setActiveJobs(combinedJobs);
+          if (combinedJobs.length > 0) {
+            setSelectedJobId((prev) => prev || combinedJobs[0].id);
+          }
+        })
+        .catch(() => {
+          // Handled cleanly
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    };
 
-        const combinedJobs = [...publishedMine, ...catalogJobs];
-        setActiveJobs(combinedJobs);
-        if (combinedJobs.length > 0) {
-          setSelectedJobId(combinedJobs[0].id);
-        }
-      })
-      .catch(() => {
-        // Handled cleanly
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    loadDirectory(true);
+
+    const handleProfileUpdated = () => {
+      loadDirectory(false);
+    };
+    window.addEventListener('buildhire:profile-updated', handleProfileUpdated);
 
     return () => {
       active = false;
+      window.removeEventListener('buildhire:profile-updated', handleProfileUpdated);
     };
   }, [user?.uid, effectiveRole]);
 
@@ -203,9 +227,28 @@ function TalentDirectoryInner({
     return { tone: 'neutral' as const, label: value };
   };
 
+  const sourceCounts = useMemo(() => {
+    let manual = 0;
+    let seekers = 0;
+    for (const cand of candidates) {
+      if (cand.source === 'manual_resume_bank') {
+        manual += 1;
+      } else {
+        seekers += 1;
+      }
+    }
+    return {
+      all: candidates.length,
+      seekers,
+      manual,
+    };
+  }, [candidates]);
+
   const filteredCandidates = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     return candidates.filter((cand) => {
+      if (sourceFilter === 'MANUAL_BANK' && cand.source !== 'manual_resume_bank') return false;
+      if (sourceFilter === 'SEEKERS' && cand.source === 'manual_resume_bank') return false;
       if (specialization !== 'ALL' && cand.specialization !== specialization) return false;
       if (availability !== 'ALL' && cand.availability !== availability) return false;
       if (relocateOnly && !cand.willingToRelocate) return false;
@@ -223,16 +266,35 @@ function TalentDirectoryInner({
         if (!hasCert) return false;
       }
       if (q) {
+        const expHaystack = (cand.experienceEntries || [])
+          .map((e) => `${e.jobTitle} ${e.company} ${e.responsibilities} ${e.achievements}`)
+          .join(' ');
         const haystack = [
           cand.displayName,
           cand.jobTitle || '',
           cand.headline,
           cand.city,
+          cand.area || '',
+          cand.phoneNo || '',
+          cand.englishLevel || '',
+          cand.companyTag || '',
+          cand.educationDegree || '',
+          cand.universityName || '',
+          cand.educationMajor || '',
+          cand.graduationYear || '',
+          cand.educationText || '',
           cand.coreCompetenciesText || '',
           cand.skillsText,
           cand.technicalSkillsText || '',
           cand.computerSkillsText || '',
+          cand.softSkillsText || '',
+          cand.languagesText || '',
           cand.certificationsText,
+          cand.dutiesText || '',
+          cand.achievementsText || '',
+          cand.sourceFileName || '',
+          cand.uploadedByName || '',
+          expHaystack,
         ]
           .join(' ')
           .toLowerCase();
@@ -242,6 +304,7 @@ function TalentDirectoryInner({
     });
   }, [
     candidates,
+    sourceFilter,
     keyword,
     specialization,
     availability,
@@ -384,10 +447,19 @@ function TalentDirectoryInner({
 
   const resetFilters = () => {
     setKeyword('');
+    setSourceFilter('ALL');
     setSpecialization('ALL');
     setAvailability('ALL');
     setCertFilter('ALL');
     setRelocateOnly(false);
+  };
+
+  const handleManualCandidateSaved = (updatedCard: TalentProfileCard) => {
+    setCandidates((prev) =>
+      prev.map((item) => (item.uid === updatedCard.uid ? updatedCard : item))
+    );
+    setDetailCandidate((prev) => (prev && prev.uid === updatedCard.uid ? updatedCard : prev));
+    setEditingManualCandidate(null);
   };
 
   return (
@@ -485,16 +557,68 @@ function TalentDirectoryInner({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-            <Checkbox
-              id="ts-relocate"
-              checked={relocateOnly}
-              onChange={setRelocateOnly}
-              label={
-                lang === 'en'
-                  ? 'Willing to relocate / mobilize to project site'
-                  : 'مستعد للانتقال أو العمل في المواقع الميدانية'
-              }
-            />
+            <div className="flex flex-wrap items-center gap-4">
+              <div
+                role="tablist"
+                aria-label={lang === 'en' ? 'Candidate source filter' : 'تصفية حسب مصدر المرشح'}
+                className="flex items-center gap-1 rounded-lg border border-border bg-secondary p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceFilter === 'ALL'}
+                  onClick={() => setSourceFilter('ALL')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    sourceFilter === 'ALL'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'en' ? `All (${sourceCounts.all})` : `الكل (${sourceCounts.all})`}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceFilter === 'SEEKERS'}
+                  onClick={() => setSourceFilter('SEEKERS')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    sourceFilter === 'SEEKERS'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'en'
+                    ? `Registered Profiles (${sourceCounts.seekers})`
+                    : `حسابات الباحثين (${sourceCounts.seekers})`}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceFilter === 'MANUAL_BANK'}
+                  onClick={() => setSourceFilter('MANUAL_BANK')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    sourceFilter === 'MANUAL_BANK'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {lang === 'en'
+                    ? `Resume Bank Manual (${sourceCounts.manual})`
+                    : `بنك السير · يدوي (${sourceCounts.manual})`}
+                </button>
+              </div>
+
+              <Checkbox
+                id="ts-relocate"
+                checked={relocateOnly}
+                onChange={setRelocateOnly}
+                label={
+                  lang === 'en'
+                    ? 'Willing to relocate / mobilize to project site'
+                    : 'مستعد للانتقال أو العمل في المواقع الميدانية'
+                }
+              />
+            </div>
 
             <Button size="sm" variant="ghost" onClick={resetFilters}>
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -528,6 +652,10 @@ function TalentDirectoryInner({
             const availMeta = getAvailabilityMeta(cand.availability);
             const currentInvite = invitedLookup.get(`${cand.uid}::${selectedJobId}`);
             const anyInviteForCandidate = invitations.find((i) => i.candidateUid === cand.uid);
+            const isManualBank = cand.source === 'manual_resume_bank';
+            const manualExperienceSummary = cand.manualResumeDoc
+              ? buildExperienceSummaryLine(cand.manualResumeDoc)
+              : '';
 
             return (
               <Card key={cand.uid} className="flex flex-col justify-between">
@@ -550,13 +678,26 @@ function TalentDirectoryInner({
                         <p className="text-xs font-medium text-foreground">{cand.headline}</p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {cand.source === 'firestore' && (
                         <StatusMarker tone="featured">
                           {lang === 'en' ? 'Live Profile' : 'ملف مباشر'}
                         </StatusMarker>
                       )}
-                      <StatusMarker tone={availMeta.tone}>{availMeta.label}</StatusMarker>
+                      {isManualBank && (
+                        <StatusMarker tone="featured">
+                          {lang === 'en' ? 'Manual · Resume Bank' : 'يدوي · بنك السير'}
+                        </StatusMarker>
+                      )}
+                      {isManualBank && cand.englishLevel ? (
+                        <StatusMarker tone="neutral">
+                          {lang === 'en'
+                            ? `English: ${cand.englishLevel}`
+                            : `الإنجليزية: ${cand.englishLevel}`}
+                        </StatusMarker>
+                      ) : (
+                        <StatusMarker tone={availMeta.tone}>{availMeta.label}</StatusMarker>
+                      )}
                     </div>
                   </div>
 
@@ -569,8 +710,31 @@ function TalentDirectoryInner({
                     <span>{specLabelMap.get(cand.specialization) || cand.specialization}</span>
                     <span aria-hidden="true">·</span>
                     <span>
-                      {cand.yearsExperience} {lang === 'en' ? 'yrs exp' : 'سنة خبرة'}
+                      {cand.yearsExperience > 0
+                        ? `${cand.yearsExperience} ${lang === 'en' ? 'yrs exp' : 'سنة خبرة'}`
+                        : isManualBank
+                          ? lang === 'en'
+                            ? 'Fresh grad / Entry'
+                            : 'حديث تخرج'
+                          : `${cand.yearsExperience} ${lang === 'en' ? 'yrs exp' : 'سنة خبرة'}`}
                     </span>
+                    {cand.ageDisplay && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {lang === 'en' ? `Age ${cand.ageDisplay}` : `العمر ${cand.ageDisplay}`}
+                        </span>
+                      </>
+                    )}
+                    {cand.phoneNo && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono text-foreground">
+                          <Phone className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                          {cand.phoneNo}
+                        </span>
+                      </>
+                    )}
                     {cand.willingToRelocate && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -582,6 +746,22 @@ function TalentDirectoryInner({
 
                 <CardContent className="space-y-3 pt-0">
                   <div className="space-y-1.5 border-t border-border pt-3 text-xs">
+                    {isManualBank && cand.educationText && (
+                      <div>
+                        <span className="font-semibold text-foreground">
+                          {lang === 'en' ? 'Education: ' : 'التعليم: '}
+                        </span>
+                        <span className="text-muted-foreground">{cand.educationText}</span>
+                      </div>
+                    )}
+                    {isManualBank && manualExperienceSummary && (
+                      <div>
+                        <span className="font-semibold text-foreground">
+                          {lang === 'en' ? 'Experience: ' : 'الخبرة: '}
+                        </span>
+                        <span className="text-muted-foreground">{manualExperienceSummary}</span>
+                      </div>
+                    )}
                     <div>
                       <span className="font-semibold text-foreground">
                         {lang === 'en' ? 'Skills: ' : 'المهارات: '}
@@ -597,13 +777,43 @@ function TalentDirectoryInner({
                       />
                       <div>
                         <span className="font-semibold text-foreground">
-                          {lang === 'en' ? 'Certifications: ' : 'الشهادات: '}
+                          {isManualBank
+                            ? lang === 'en'
+                              ? 'Courses & Certs: '
+                              : 'الدورات والشهادات: '
+                            : lang === 'en'
+                              ? 'Certifications: '
+                              : 'الشهادات: '}
                         </span>
                         <span className="text-muted-foreground">
                           {cand.certifications.join(' · ') || (lang === 'en' ? 'None listed' : 'غير محددة')}
                         </span>
                       </div>
                     </div>
+                    {isManualBank && cand.summary && (
+                      <p className="line-clamp-2 text-muted-foreground">
+                        <span className="font-semibold text-foreground">
+                          {lang === 'en' ? 'Notes: ' : 'ملاحظات: '}
+                        </span>
+                        {cand.summary}
+                      </p>
+                    )}
+                    {isManualBank && cand.sourceFileName && (
+                      <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{cand.sourceFileName}</span>
+                        {cand.uploadedByName && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {lang === 'en'
+                                ? `Added by ${cand.uploadedByName}`
+                                : `أضافه ${cand.uploadedByName}`}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
@@ -627,63 +837,97 @@ function TalentDirectoryInner({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={buildPublicProfileUrl(
-                          resolveEffectiveProfileSlug({
-                            profileSlug: cand.profileSlug,
-                            displayName: cand.displayName,
-                            uid: cand.uid,
-                          })
-                        )}
-                        onClick={(e) => {
-                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                            e.preventDefault();
-                            dispatchOpenPublicProfile(
+                      {isManualBank && cand.manualResumeDoc ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setViewerItem({ kind: 'EMPLOYER', resume: cand.manualResumeDoc! })
+                            }
+                          >
+                            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{lang === 'en' ? 'View CV' : 'عرض السيرة'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setDetailCandidate(cand)}
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{lang === 'en' ? 'All Details' : 'كافة التفاصيل'}</span>
+                          </Button>
+                          {canEditManualApplicants && (
+                            <Button
+                              size="sm"
+                              onClick={() => setEditingManualCandidate(cand)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{lang === 'en' ? 'Edit' : 'تعديل'}</span>
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <a
+                            href={buildPublicProfileUrl(
                               resolveEffectiveProfileSlug({
                                 profileSlug: cand.profileSlug,
                                 displayName: cand.displayName,
                                 uid: cand.uid,
                               })
-                            );
-                          }
-                        }}
-                        className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-secondary/50 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap shrink-0"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                        <span>{lang === 'en' ? 'Full CV Page' : 'صفحة السيرة'}</span>
-                      </a>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setDetailCandidate(cand)}
-                      >
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{lang === 'en' ? 'Detailed Profile' : 'الملف التفصيلي'}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={openingThreadUid === cand.uid}
-                        onClick={() => void handleMessageCandidate(cand)}
-                      >
-                        <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          {openingThreadUid === cand.uid
-                            ? lang === 'en'
-                              ? 'Opening...'
-                              : 'جاري الفتح...'
-                            : lang === 'en'
-                              ? 'Message'
-                              : 'مراسلة'}
-                        </span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => openQuickInviteModal(cand)}
-                      >
-                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{lang === 'en' ? 'Quick Invite' : 'دعوة سريعة'}</span>
-                      </Button>
+                            )}
+                            onClick={(e) => {
+                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                                e.preventDefault();
+                                dispatchOpenPublicProfile(
+                                  resolveEffectiveProfileSlug({
+                                    profileSlug: cand.profileSlug,
+                                    displayName: cand.displayName,
+                                    uid: cand.uid,
+                                  })
+                                );
+                              }
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-secondary/50 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap shrink-0"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                            <span>{lang === 'en' ? 'Full CV Page' : 'صفحة السيرة'}</span>
+                          </a>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setDetailCandidate(cand)}
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{lang === 'en' ? 'Detailed Profile' : 'الملف التفصيلي'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={openingThreadUid === cand.uid}
+                            onClick={() => void handleMessageCandidate(cand)}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {openingThreadUid === cand.uid
+                                ? lang === 'en'
+                                  ? 'Opening...'
+                                  : 'جاري الفتح...'
+                                : lang === 'en'
+                                  ? 'Message'
+                                  : 'مراسلة'}
+                            </span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => openQuickInviteModal(cand)}
+                          >
+                            <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{lang === 'en' ? 'Quick Invite' : 'دعوة سريعة'}</span>
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </CardContent>
@@ -913,10 +1157,78 @@ function TalentDirectoryInner({
                   )}
                 </div>
               </div>
-              <StatusMarker tone={getAvailabilityMeta(detailCandidate.availability).tone}>
-                {getAvailabilityMeta(detailCandidate.availability).label}
-              </StatusMarker>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {detailCandidate.source === 'manual_resume_bank' && (
+                  <StatusMarker tone="featured">
+                    {lang === 'en' ? 'Manual · Resume Bank' : 'يدوي · بنك السير'}
+                  </StatusMarker>
+                )}
+                <StatusMarker tone={getAvailabilityMeta(detailCandidate.availability).tone}>
+                  {getAvailabilityMeta(detailCandidate.availability).label}
+                </StatusMarker>
+              </div>
             </div>
+
+            {detailCandidate.source === 'manual_resume_bank' && (
+              <div className="grid gap-3 rounded-lg border border-border bg-secondary/20 p-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <p className="text-[11px] font-semibold text-muted-foreground">
+                    {lang === 'en' ? 'Phone No.' : 'رقم الهاتف'}
+                  </p>
+                  <p className="font-mono text-foreground tabular-nums">
+                    {detailCandidate.phoneNo || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-muted-foreground">
+                    {lang === 'en' ? 'Date of Birth & Age' : 'تاريخ الميلاد والعمر'}
+                  </p>
+                  <p className="font-mono text-foreground tabular-nums">
+                    {[
+                      detailCandidate.dateOfBirth,
+                      detailCandidate.ageDisplay
+                        ? lang === 'en'
+                          ? `${detailCandidate.ageDisplay} yrs`
+                          : `${detailCandidate.ageDisplay} سنة`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-muted-foreground">
+                    {lang === 'en' ? 'Location (Area · City)' : 'الموقع (المنطقة · المدينة)'}
+                  </p>
+                  <p className="text-foreground">
+                    {[detailCandidate.area, detailCandidate.cityRaw].filter(Boolean).join(' · ') ||
+                      detailCandidate.city}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-muted-foreground">
+                    {lang === 'en' ? 'English Proficiency' : 'مستوى الإنجليزية'}
+                  </p>
+                  <p className="text-foreground">{detailCandidate.englishLevel || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-muted-foreground">
+                    {lang === 'en' ? 'Company / Team Tag' : 'الشركة / الفريق'}
+                  </p>
+                  <p className="text-foreground">{detailCandidate.companyTag || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-muted-foreground">
+                    {lang === 'en' ? 'CV File & Uploader' : 'ملف السيرة والرافع'}
+                  </p>
+                  <p className="truncate text-foreground">
+                    {[detailCandidate.sourceFileName, detailCandidate.uploadedByName]
+                      .filter(Boolean)
+                      .join(' · ') || '—'}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {detailCandidate.summary && (
               <div className="space-y-1.5">
@@ -1066,57 +1378,115 @@ function TalentDirectoryInner({
                 </div>
               )}
 
+            {detailCandidate.extractedPreviewText && (
+              <div className="space-y-1.5 rounded-lg border border-border bg-secondary/20 p-3">
+                <p className="font-semibold text-foreground">
+                  {lang === 'en' ? 'Extracted CV Text Preview' : 'معاينة نص السيرة الذاتية'}
+                </p>
+                <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-muted-foreground">
+                  {detailCandidate.extractedPreviewText}
+                </pre>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-              <a
-                href={buildPublicProfileUrl(
-                  resolveEffectiveProfileSlug({
-                    profileSlug: detailCandidate.profileSlug,
-                    displayName: detailCandidate.displayName,
-                    uid: detailCandidate.uid,
-                  })
-                )}
-                onClick={(e) => {
-                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                    e.preventDefault();
-                    setDetailCandidate(null);
-                    dispatchOpenPublicProfile(
+              {detailCandidate.source === 'manual_resume_bank' && detailCandidate.manualResumeDoc ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const docRef = detailCandidate.manualResumeDoc!;
+                      setViewerItem({ kind: 'EMPLOYER', resume: docRef });
+                    }}
+                  >
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{lang === 'en' ? 'View / Download CV' : 'عرض / تحميل السيرة'}</span>
+                  </Button>
+                  {canEditManualApplicants && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        const target = detailCandidate;
+                        setDetailCandidate(null);
+                        setEditingManualCandidate(target);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'en' ? 'Edit Applicant Details' : 'تعديل بيانات المتقدم'}</span>
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <a
+                    href={buildPublicProfileUrl(
                       resolveEffectiveProfileSlug({
                         profileSlug: detailCandidate.profileSlug,
                         displayName: detailCandidate.displayName,
                         uid: detailCandidate.uid,
                       })
-                    );
-                  }
-                }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-secondary/50 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                <span>{lang === 'en' ? 'Open Full-Page CV' : 'فتح صفحة السيرة الكاملة'}</span>
-              </a>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={openingThreadUid === detailCandidate.uid}
-                onClick={() => void handleMessageCandidate(detailCandidate)}
-              >
-                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{lang === 'en' ? 'Message Candidate' : 'مراسلة المرشح'}</span>
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  const target = detailCandidate;
-                  setDetailCandidate(null);
-                  openQuickInviteModal(target);
-                }}
-              >
-                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{lang === 'en' ? 'Quick Invite' : 'دعوة سريعة'}</span>
-              </Button>
+                    )}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                        e.preventDefault();
+                        setDetailCandidate(null);
+                        dispatchOpenPublicProfile(
+                          resolveEffectiveProfileSlug({
+                            profileSlug: detailCandidate.profileSlug,
+                            displayName: detailCandidate.displayName,
+                            uid: detailCandidate.uid,
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-secondary/50 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span>{lang === 'en' ? 'Open Full-Page CV' : 'فتح صفحة السيرة الكاملة'}</span>
+                  </a>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={openingThreadUid === detailCandidate.uid}
+                    onClick={() => void handleMessageCandidate(detailCandidate)}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{lang === 'en' ? 'Message Candidate' : 'مراسلة المرشح'}</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const target = detailCandidate;
+                      setDetailCandidate(null);
+                      openQuickInviteModal(target);
+                    }}
+                  >
+                    <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{lang === 'en' ? 'Quick Invite' : 'دعوة سريعة'}</span>
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         )}
       </Dialog>
+
+      <ManualTalentEditDialog
+        candidate={editingManualCandidate}
+        lang={lang}
+        actorUid={user?.uid || ''}
+        onClose={() => setEditingManualCandidate(null)}
+        onViewCv={(resumeDoc) => setViewerItem({ kind: 'EMPLOYER', resume: resumeDoc })}
+        onSaved={handleManualCandidateSaved}
+        onPushToast={onPushToast}
+      />
+
+      <ResumeViewerModal
+        item={viewerItem}
+        lang={lang}
+        onClose={() => setViewerItem(null)}
+      />
     </div>
   );
 }

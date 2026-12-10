@@ -70,6 +70,9 @@
         },
         "defaultExpectedSalary": { "type": "number" },
         "defaultCoverPitch": { "type": "string", "maxLength": 1000 },
+        "moderationStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "preSuspendPrivacy": { "type": "string", "enum": ["PUBLIC", "EMPLOYERS_ONLY", "HIDDEN"] },
+        "moderationNote": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -772,6 +775,8 @@
             "EMPLOYER_REJECTED",
             "JOB_MODERATED",
             "JOB_DELETED",
+            "SEEKER_PROFILE_MODERATED",
+            "SEEKER_PROFILE_DELETED",
             "CMS_UPDATED",
             "QUESTION_PUBLISHED",
             "CERTIFICATE_REVOKED",
@@ -957,8 +962,10 @@
       "description": "Public site branding, logo, colors, navigation menus, blog layout, and dropdown list catalogs (including Interview Monitor job titles) managed by admins.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "enum": ["branding", "menus", "blog", "dropdowns"] },
+        "id": { "type": "string", "enum": ["branding", "menus", "blog", "dropdowns", "catalogModeration"] },
         "interviewJobTitles": { "type": "array", "description": "Editable Interview Monitor job titles dropdown options." },
+        "hiddenSeekerUids": { "type": "array", "description": "Catalog seeker profile UIDs suspended/hidden from Talent Directory." },
+        "deletedSeekerUids": { "type": "array", "description": "Catalog seeker profile UIDs deleted by Admin from Talent Directory." },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

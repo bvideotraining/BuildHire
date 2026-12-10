@@ -143,4 +143,45 @@ describe('Firestore Security Rules Hardening & Parity Audit', () => {
     assert.ok(blueprint.entities.Job?.properties?.shareImageHeight);
     assert.ok(blueprint.entities.SavedJob?.properties?.includeMonthlyPackage);
   });
+
+  it('enforces admin moderation rules on seekerProfiles, siteConfig/catalogModeration, and auditLogs', () => {
+    assert.match(
+      rules,
+      /function isValidSeekerProfile\(data\)[\s\S]*'moderationStatus', 'preSuspendPrivacy', 'moderationNote'/
+    );
+    assert.match(rules, /moderationStatus != 'SUSPENDED'/);
+    assert.match(
+      rules,
+      /match \/seekerProfiles\/\{userId\}[\s\S]*allow update:[\s\S]*incoming\(\)\.privacy == 'HIDDEN'/
+    );
+    assert.match(rules, /function isValidCatalogModeration\(data\)/);
+    assert.match(
+      rules,
+      /match \/siteConfig\/\{configId\}[\s\S]*configId == 'catalogModeration' && isValidCatalogModeration\(incoming\(\)\)/
+    );
+    assert.match(
+      rules,
+      /function isValidAuditLog\(data\)[\s\S]*'SEEKER_PROFILE_MODERATED', 'SEEKER_PROFILE_DELETED'/
+    );
+
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: {
+        SeekerProfile?: { properties?: Record<string, unknown> };
+        SiteConfig?: { properties?: Record<string, unknown> };
+        AuditLog?: { properties?: { action?: { enum?: string[] } } };
+      };
+    };
+    assert.ok(blueprint.entities.SeekerProfile?.properties?.moderationStatus);
+    assert.ok(blueprint.entities.SeekerProfile?.properties?.preSuspendPrivacy);
+    assert.ok(blueprint.entities.SeekerProfile?.properties?.moderationNote);
+    assert.ok(blueprint.entities.SiteConfig?.properties?.hiddenSeekerUids);
+    assert.ok(blueprint.entities.SiteConfig?.properties?.deletedSeekerUids);
+    assert.ok(
+      blueprint.entities.AuditLog?.properties?.action?.enum?.includes('SEEKER_PROFILE_MODERATED')
+    );
+    assert.ok(
+      blueprint.entities.AuditLog?.properties?.action?.enum?.includes('SEEKER_PROFILE_DELETED')
+    );
+  });
 });
+

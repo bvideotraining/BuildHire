@@ -147,6 +147,7 @@ service cloud.firestore {
           'technicalSkillsText', 'detailedResumeId', 'resumeTemplateId',
           'profileSlug', 'profileThemeId',
           'defaultExpectedSalary', 'defaultCoverPitch',
+          'moderationStatus', 'preSuspendPrivacy', 'moderationNote',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -185,6 +186,9 @@ service cloud.firestore {
         && (!('profileThemeId' in data) || data.profileThemeId in ['', 'cobalt-horizon', 'emerald-architect', 'terracotta-studio', 'indigo-executive', 'amber-industrial'])
         && (!('defaultExpectedSalary' in data) || (data.defaultExpectedSalary is number && data.defaultExpectedSalary >= 0 && data.defaultExpectedSalary <= 1000000))
         && (!('defaultCoverPitch' in data) || (data.defaultCoverPitch is string && data.defaultCoverPitch.size() <= 1000))
+        && (!('moderationStatus' in data) || data.moderationStatus in ['ACTIVE', 'SUSPENDED'])
+        && (!('preSuspendPrivacy' in data) || data.preSuspendPrivacy in ['PUBLIC', 'EMPLOYERS_ONLY', 'HIDDEN'])
+        && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -713,7 +717,8 @@ service cloud.firestore {
         && data.actorRole in ['ADMIN', 'EMPLOYER', 'JOB_SEEKER', 'BLOGGER']
         && data.action in [
           'USER_ROLE_UPDATED', 'USER_STATUS_CHANGED', 'EMPLOYER_VERIFIED', 'EMPLOYER_REJECTED',
-          'JOB_MODERATED', 'JOB_DELETED', 'CMS_UPDATED', 'QUESTION_PUBLISHED',
+          'JOB_MODERATED', 'JOB_DELETED', 'SEEKER_PROFILE_MODERATED', 'SEEKER_PROFILE_DELETED',
+          'CMS_UPDATED', 'QUESTION_PUBLISHED',
           'CERTIFICATE_REVOKED', 'METRICS_SEEDED', 'SETTINGS_UPDATED', 'RBAC_UPDATED'
         ]
         && data.targetCollection is string && data.targetCollection.size() >= 2 && data.targetCollection.size() <= 60
@@ -1066,6 +1071,20 @@ service cloud.firestore {
         && isValidDropdownList(data.availabilityOptions)
         && isValidDropdownList(data.skills)
         && isValidDropdownList(data.interviewJobTitles)
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogModeration(data) {
+      return data.keys().hasAll(['id', 'hiddenSeekerUids', 'deletedSeekerUids', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'hiddenSeekerUids', 'deletedSeekerUids', 'updatedByUid', 'updatedAt'])
+        && data.id == 'catalogModeration'
+        && data.hiddenSeekerUids is list
+        && data.hiddenSeekerUids.size() <= 200
+        && (data.hiddenSeekerUids.size() == 0 || (data.hiddenSeekerUids[0] is string && isValidId(data.hiddenSeekerUids[0])))
+        && data.deletedSeekerUids is list
+        && data.deletedSeekerUids.size() <= 200
+        && (data.deletedSeekerUids.size() == 0 || (data.deletedSeekerUids[0] is string && isValidId(data.deletedSeekerUids[0])))
         && isValidId(data.updatedByUid)
         && data.updatedAt is timestamp;
     }
@@ -1441,8 +1460,14 @@ service cloud.firestore {
     match /seekerProfiles/{userId} {
       allow get: if isValidId(userId) && (
         (isVerifiedUser() && (request.auth.uid == userId || isAdmin())) ||
-        (resource != null && existing().privacy == 'PUBLIC') ||
-        (resource != null && existing().privacy == 'EMPLOYERS_ONLY' && isVerifiedEmployer())
+        (
+          resource != null &&
+          (!('moderationStatus' in existing()) || existing().moderationStatus != 'SUSPENDED') &&
+          (
+            existing().privacy == 'PUBLIC' ||
+            (existing().privacy == 'EMPLOYERS_ONLY' && isVerifiedEmployer())
+          )
+        )
       );
       allow list: if resource.data.privacy == 'PUBLIC'
         || (resource.data.privacy == 'EMPLOYERS_ONLY' && isVerifiedEmployer())
@@ -1450,11 +1475,17 @@ service cloud.firestore {
         || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(userId)
-        && request.auth.uid == userId
         && isValidSeekerProfile(incoming())
-        && incoming().uid == request.auth.uid
+        && incoming().uid == userId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            (!('moderationStatus' in incoming()) || incoming().moderationStatus == 'ACTIVE')
+          )
+        );
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidSeekerProfile(incoming())
@@ -1465,6 +1496,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             request.auth.uid == userId
+            && (!('moderationStatus' in existing()) || existing().moderationStatus != 'SUSPENDED' || incoming().privacy == 'HIDDEN')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'headline', 'jobTitle', 'profileImageUrl',
               'specialization', 'yearsExperience', 'city', 'linkedinUrl',
@@ -2215,7 +2247,8 @@ service cloud.firestore {
           (configId == 'branding' && isValidSiteBranding(incoming())) ||
           (configId == 'menus' && isValidSiteMenus(incoming())) ||
           (configId == 'blog' && isValidBlogSettings(incoming())) ||
-          (configId == 'dropdowns' && isValidSiteDropdowns(incoming()))
+          (configId == 'dropdowns' && isValidSiteDropdowns(incoming())) ||
+          (configId == 'catalogModeration' && isValidCatalogModeration(incoming()))
         );
       allow delete: if isAdmin() && isValidId(configId);
     }

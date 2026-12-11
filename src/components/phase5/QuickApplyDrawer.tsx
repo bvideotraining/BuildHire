@@ -23,6 +23,8 @@ import {
 } from '../../lib/jobsFirestore';
 import { deriveQuickApplyDefaults } from '../../lib/quickApplyDefaults';
 import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
 import { extractUrlUtmSource } from '../../lib/socialShare';
 import { Button } from '../ui/button';
@@ -132,13 +134,16 @@ export function QuickApplyDrawer({
     [savedResumes, selectedResumeId]
   );
 
+  const jobListForTranslation = useMemo(() => (job ? [job] : []), [job]);
+  const { translationsByJobId } = useJobTranslations(jobListForTranslation, lang);
+
   if (!job) return null;
 
-  const cityLabel = getDropdownOptionLabel(
-    dropdowns.cities,
-    job.siteLocation,
+  const localized = resolveLocalizedJob(
+    job,
     lang,
-    getEgyptCityLabel(job.siteLocation, lang)
+    translationsByJobId[job.id],
+    dropdowns.cities
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -199,7 +204,7 @@ export function QuickApplyDrawer({
       onPushToast({
         tone: 'success',
         title: lang === 'en' ? 'Quick Apply Sent' : 'تم إرسال التقديم السريع',
-        message: `${job.title} · ${job.companyName}`,
+        message: `${localized.title} · ${localized.companyName}`,
       });
       onClose();
     } catch (err) {
@@ -246,17 +251,17 @@ export function QuickApplyDrawer({
               id="quick-apply-title"
               className="font-display text-lg font-bold leading-snug text-foreground"
             >
-              {job.title}
+              {localized.title}
             </h2>
             <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1 font-medium text-foreground">
                 <Building2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                {job.companyName}
+                {localized.companyName}
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
                 <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                {cityLabel}
+                {localized.cityLabel}
               </span>
               <span aria-hidden="true">·</span>
               <span
@@ -419,9 +424,9 @@ export function QuickApplyDrawer({
               </div>
 
               {/* Optional Screening Question (shown only if job defines one) */}
-              {job.screeningQuestion && job.screeningQuestion.trim() && (
+              {localized.screeningQuestion && localized.screeningQuestion.trim() && (
                 <div className="space-y-1.5">
-                  <Label htmlFor="qa-screening">{job.screeningQuestion}</Label>
+                  <Label htmlFor="qa-screening">{localized.screeningQuestion}</Label>
                   <Input
                     id="qa-screening"
                     className="min-h-11"

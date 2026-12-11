@@ -139,16 +139,39 @@ export function getEmailProviderStatus(env: NodeJS.ProcessEnv = process.env): Em
   };
 }
 
-function resolveFromAddress(companyName: string, env: NodeJS.ProcessEnv): string {
+function isPlaceholderLocalEmail(email: string): boolean {
+  const lower = email.trim().toLowerCase();
+  const atIdx = lower.lastIndexOf('@');
+  if (atIdx < 0) return false;
+  const domain = lower.slice(atIdx + 1).replace(/>.*$/, '').trim();
+  return domain.endsWith('.local') || domain.endsWith('.internal') || domain === 'localhost';
+}
+
+export function resolveFromAddress(
+  companyName: string,
+  env: NodeJS.ProcessEnv,
+  activeProvider: EmailProviderKind = 'OUTBOX_SANDBOX'
+): string {
+  const safeCompany = sanitizeSingleLineHeader(companyName, 80).replace(/["<>]/g, '') || 'BuildHire';
   const configured = env.EMAIL_FROM?.trim();
-  if (configured && isValidEmailAddress(configured)) {
-    const safeCompany = sanitizeSingleLineHeader(companyName, 80).replace(/["<>]/g, '');
+
+  if (configured && isValidEmailAddress(configured) && !isPlaceholderLocalEmail(configured)) {
     return `${safeCompany} via BuildHire <${configured}>`;
   }
-  if (configured && configured.includes('<') && configured.includes('>')) {
+  if (configured && configured.includes('<') && configured.includes('>') && !isPlaceholderLocalEmail(configured)) {
     return sanitizeSingleLineHeader(configured, 180);
   }
-  return 'BuildHire Notifications <notifications@buildhire.local>';
+
+  if (activeProvider === 'RESEND') {
+    return `${safeCompany} via BuildHire <onboarding@resend.dev>`;
+  }
+
+  const smtpUser = env.SMTP_USER?.trim() || '';
+  if (activeProvider === 'SMTP' && isValidEmailAddress(smtpUser)) {
+    return `${safeCompany} via BuildHire <${smtpUser}>`;
+  }
+
+  return `${safeCompany} via BuildHire <onboarding@resend.dev>`;
 }
 
 async function sendViaResend(params: {
@@ -177,7 +200,13 @@ async function sendViaResend(params: {
 
   const payload = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
   if (!res.ok) {
-    throw new Error(payload.message || `Resend returned HTTP ${res.status}`);
+    const rawMsg = payload.message || `Resend returned HTTP ${res.status}`;
+    if (/domain is not verified/i.test(rawMsg)) {
+      throw new Error(
+        `${rawMsg} — Set EMAIL_FROM to a verified Resend domain in Admin -> Settings -> Secrets, or clear EMAIL_FROM (or use onboarding@resend.dev) for sandbox testing.`
+      );
+    }
+    throw new Error(rawMsg);
   }
   return { messageId: payload.id || `resend-${Date.now()}` };
 }
@@ -261,6 +290,7 @@ export async function dispatchAutomatedCandidateEmail(
     env?: NodeJS.ProcessEnv;
     baseUrl?: string;
     webhookTransport?: typeof sendViaWebhook;
+    resendTransport?: typeof sendViaResend;
   }
 ): Promise<DispatchEmailResult> {
   const env = options?.env ?? process.env;
@@ -337,7 +367,7 @@ export async function dispatchAutomatedCandidateEmail(
     };
   }
 
-  const from = resolveFromAddress(req.companyName, env);
+  const from = resolveFromAddress(req.companyName, env, status.activeProvider);
 
   if (!status.configured) {
     const simulated: DispatchEmailResult = {
@@ -369,7 +399,8 @@ export async function dispatchAutomatedCandidateEmail(
   try {
     let sent: { messageId: string };
     if (status.activeProvider === 'RESEND' && env.RESEND_API_KEY) {
-      sent = await sendViaResend({
+      const resendFn = options?.resendTransport ?? sendViaResend;
+      sent = await resendFn({
         apiKey: env.RESEND_API_KEY.trim(),
         from,
         to: rawRecipient,
@@ -462,6 +493,7 @@ export async function dispatchJobAlertDigestEmail(
     env?: NodeJS.ProcessEnv;
     baseUrl?: string;
     webhookTransport?: typeof sendViaWebhook;
+    resendTransport?: typeof sendViaResend;
   }
 ): Promise<DispatchEmailResult> {
   const env = options?.env ?? process.env;
@@ -496,7 +528,7 @@ export async function dispatchJobAlertDigestEmail(
     };
   }
 
-  const from = resolveFromAddress('BuildHire Career Alerts', env);
+  const from = resolveFromAddress('BuildHire Career Alerts', env, status.activeProvider);
   const primaryJobId = req.jobs[0]?.id || 'job-alert-digest';
 
   if (!status.configured) {
@@ -529,7 +561,8 @@ export async function dispatchJobAlertDigestEmail(
   try {
     let sent: { messageId: string };
     if (status.activeProvider === 'RESEND' && env.RESEND_API_KEY) {
-      sent = await sendViaResend({
+      const resendFn = options?.resendTransport ?? sendViaResend;
+      sent = await resendFn({
         apiKey: env.RESEND_API_KEY.trim(),
         from,
         to: rawRecipient,

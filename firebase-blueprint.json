@@ -176,6 +176,8 @@
         "companyName": { "type": "string", "minLength": 2, "maxLength": 140 },
         "categorySlug": { "type": "string", "minLength": 2, "maxLength": 120 },
         "title": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "titleAr": { "type": "string", "maxLength": 220 },
+        "companyNameAr": { "type": "string", "maxLength": 180 },
         "siteLocation": { "type": "string", "minLength": 2, "maxLength": 120 },
         "country": { "type": "string", "minLength": 2, "maxLength": 10 },
         "employmentType": { "type": "string", "minLength": 2, "maxLength": 60 },
@@ -189,13 +191,18 @@
         "isUrgent": { "type": "boolean" },
         "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "PAUSED", "ARCHIVED"] },
         "description": { "type": "string", "maxLength": 2000 },
+        "descriptionAr": { "type": "string", "maxLength": 2400 },
         "requirements": { "type": "string", "maxLength": 1500 },
+        "requirementsAr": { "type": "string", "maxLength": 1800 },
         "noticePeriod": { "type": "string", "maxLength": 80 },
+        "noticePeriodAr": { "type": "string", "maxLength": 120 },
         "benefits": { "type": "string", "maxLength": 800 },
+        "benefitsAr": { "type": "string", "maxLength": 1000 },
         "companyUrl": { "type": "string", "maxLength": 300 },
         "openings": { "type": "number" },
         "deadline": { "type": "string", "maxLength": 40 },
         "screeningQuestion": { "type": "string", "maxLength": 240 },
+        "screeningQuestionAr": { "type": "string", "maxLength": 300 },
         "shareImageMode": { "type": "string", "enum": ["QR_CODE", "CUSTOM_IMAGE"] },
         "shareImageUrl": { "type": "string", "maxLength": 250000 },
         "shareImageWidth": { "type": "integer", "minimum": 0, "maximum": 6000 },
@@ -782,7 +789,8 @@
             "CERTIFICATE_REVOKED",
             "METRICS_SEEDED",
             "SETTINGS_UPDATED",
-            "RBAC_UPDATED"
+            "RBAC_UPDATED",
+            "SYSTEM_DATA_RESET"
           ]
         },
         "targetCollection": { "type": "string", "minLength": 2, "maxLength": 60 },
@@ -966,6 +974,8 @@
         "interviewJobTitles": { "type": "array", "description": "Editable Interview Monitor job titles dropdown options." },
         "hiddenSeekerUids": { "type": "array", "description": "Catalog seeker profile UIDs suspended/hidden from Talent Directory." },
         "deletedSeekerUids": { "type": "array", "description": "Catalog seeker profile UIDs deleted by Admin from Talent Directory." },
+        "pausedJobIds": { "type": "array", "description": "Catalog job IDs paused/hidden from active job feeds by Admin moderation." },
+        "deletedJobIds": { "type": "array", "description": "Catalog job IDs deleted by Admin from Jobs Moderation." },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1331,6 +1341,23 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminSecret": {
+      "title": "AdminSecret",
+      "description": "Admin-managed runtime environment secret and configuration override.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "value": { "type": "string", "maxLength": 4096 },
+        "category": { "type": "string", "enum": ["EMAIL", "AI", "OAUTH", "CUSTOM"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "isCustom": { "type": "boolean" },
+        "isSensitive": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "value", "category", "description", "isCustom", "isSensitive", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -1497,6 +1524,10 @@
     "/interviewSalarySummaries/{summaryId}": {
       "schema": { "$ref": "#/entities/InterviewSalarySummary" },
       "description": "Public anonymized salary trend aggregates per employer computed from Interview Monitor & Decision Log with zero candidate PII."
+    },
+    "/adminSecrets/{secretKey}": {
+      "schema": { "$ref": "#/entities/AdminSecret" },
+      "description": "Admin-only runtime secret overrides and custom environment variables managed via Admin & CMS Settings."
     }
   }
 }

@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
 import { useAuth } from '../../context/AuthContext';
+import { useSiteConfig } from '../../context/SiteConfigContext';
+import { getDropdownOptionLabel } from '../../lib/dropdownCatalog';
+import { resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import {
   recordShareEvent,
   updateJobShareMedia,
@@ -77,8 +81,26 @@ export function SocialShareStudio({
   embedded = false,
 }: SocialShareStudioProps) {
   const { user, effectiveRole } = useAuth();
+  const { dropdowns } = useSiteConfig();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const customInputRef = useRef<HTMLInputElement | null>(null);
+
+  const jobListForTranslation = useMemo(() => [job], [job]);
+  const { translationsByJobId } = useJobTranslations(jobListForTranslation, lang);
+  const localized = useMemo(
+    () => resolveLocalizedJob(job, lang, translationsByJobId[job.id], dropdowns.cities),
+    [job, lang, translationsByJobId, dropdowns.cities]
+  );
+  const localizedShareJob = useMemo(
+    () => ({
+      ...job,
+      title: localized.title,
+      companyName: localized.companyName,
+      siteLocation: localized.cityLabel,
+      country: localized.countryLabel,
+    }),
+    [job, localized]
+  );
 
   const [aspect, setAspect] = useState<CardAspect>('square');
   const [rendering, setRendering] = useState(false);
@@ -175,17 +197,27 @@ export function SocialShareStudio({
       }
 
       // Safety Orange Top Accent Bar
+      const isRtl = lang === 'ar';
+      ctx.direction = isRtl ? 'rtl' : 'ltr';
+      ctx.textAlign = isRtl ? 'right' : 'left';
+      const headerX = isRtl ? width - 80 : 80;
+      const contentX = isRtl ? width - 130 : 130;
+
       ctx.fillStyle = '#EA580C';
-      ctx.fillRect(80, 90, 140, 10);
+      ctx.fillRect(isRtl ? width - 220 : 80, 90, 140, 10);
 
       // Brand Header
       ctx.fillStyle = '#F8FAFC';
       ctx.font = '700 44px "Outfit", sans-serif';
-      ctx.fillText('BuildHire', 80, 170);
+      ctx.fillText('BuildHire', headerX, 170);
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '500 26px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('CONSTRUCTION & SITE-OFFICE CAREERS', 80, 215);
+      ctx.fillText(
+        isRtl ? 'وظائف قطاع الإنشاءات والمكاتب الهندسية' : 'CONSTRUCTION & SITE-OFFICE CAREERS',
+        headerX,
+        215
+      );
 
       // Job Card Container
       const boxY = aspect === 'square' ? 280 : 420;
@@ -198,25 +230,27 @@ export function SocialShareStudio({
 
       // Urgent Tag
       if (job.isUrgent) {
+        const tagW = isRtl ? 190 : 230;
+        const tagRectX = isRtl ? contentX - tagW : contentX;
         ctx.fillStyle = '#EA580C';
-        ctx.fillRect(130, boxY + 55, 230, 44);
+        ctx.fillRect(tagRectX, boxY + 55, tagW, 44);
         ctx.fillStyle = '#FFFFFF';
         ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
-        ctx.fillText('URGENT HIRING', 152, boxY + 85);
+        ctx.fillText(isRtl ? 'توظيف عاجل' : 'URGENT HIRING', isRtl ? contentX - 24 : contentX + 22, boxY + 85);
       }
 
       // Wrapped Job Title
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '700 54px "Outfit", sans-serif';
       const titleYStart = job.isUrgent ? boxY + 170 : boxY + 110;
-      const words = job.title.split(' ');
+      const words = localized.title.split(' ');
       let line = '';
       let y = titleYStart;
       const maxWidth = width - 260;
       for (const word of words) {
         const testLine = line ? `${line} ${word}` : word;
         if (ctx.measureText(testLine).width > maxWidth && line) {
-          ctx.fillText(line, 130, y);
+          ctx.fillText(line, contentX, y);
           line = word;
           y += 68;
         } else {
@@ -224,20 +258,26 @@ export function SocialShareStudio({
         }
       }
       if (line) {
-        ctx.fillText(line, 130, y);
+        ctx.fillText(line, contentX, y);
         y += 74;
       }
 
       // Company & Location
       ctx.fillStyle = '#CBD5E1';
       ctx.font = '600 34px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(job.companyName, 130, y + 10);
+      ctx.fillText(localized.companyName, contentX, y + 10);
 
+      const employmentLabel = getDropdownOptionLabel(
+        dropdowns.employmentTypes,
+        job.employmentType,
+        lang,
+        job.employmentType.replace('_', ' ')
+      );
       ctx.fillStyle = '#94A3B8';
       ctx.font = '500 30px "Plus Jakarta Sans", sans-serif';
       ctx.fillText(
-        `${job.siteLocation}, ${job.country}  ·  ${job.employmentType.replace('_', ' ')}`,
-        130,
+        `${localized.location}  ·  ${employmentLabel}`,
+        contentX,
         y + 65
       );
 
@@ -246,24 +286,32 @@ export function SocialShareStudio({
         ctx.fillStyle = '#FB923C';
         ctx.font = '700 40px "JetBrains Mono", monospace';
         ctx.fillText(
-          `${job.salaryMin.toLocaleString()} – ${job.salaryMax.toLocaleString()} ${job.salaryCurrency}/mo`,
-          130,
+          `${job.salaryMin.toLocaleString()} – ${job.salaryMax.toLocaleString()} ${job.salaryCurrency}/${isRtl ? 'شهرياً' : 'mo'}`,
+          contentX,
           y + 140
         );
       } else {
         ctx.fillStyle = '#CBD5E1';
         ctx.font = '600 30px "Plus Jakarta Sans", sans-serif';
-        ctx.fillText('Package: Competitive / Undisclosed', 130, y + 140);
+        ctx.fillText(
+          isRtl ? 'الباقة: يُحدد بعد المقابلة' : 'Package: Competitive / Undisclosed',
+          contentX,
+          y + 140
+        );
       }
 
       // Logistics Highlights
       const perks: string[] = [];
-      if (job.accommodationProvided) perks.push('Accommodation Included');
-      if (job.transportProvided) perks.push('Site Transport Included');
+      if (job.accommodationProvided) {
+        perks.push(isRtl ? 'يشمل السكن' : 'Accommodation Included');
+      }
+      if (job.transportProvided) {
+        perks.push(isRtl ? 'يشمل الانتقالات' : 'Site Transport Included');
+      }
       if (perks.length > 0) {
         ctx.fillStyle = '#4ADE80';
         ctx.font = '600 26px "Plus Jakarta Sans", sans-serif';
-        ctx.fillText(perks.join('  ·  '), 130, y + 195);
+        ctx.fillText(perks.join('  ·  '), contentX, y + 195);
       }
 
       // QR Code Block
@@ -279,17 +327,24 @@ export function SocialShareStudio({
         const img = new Image();
         img.onload = () => {
           const footerY = height - 280;
+          const qrX = isRtl ? width - 280 : 80;
+          const footerTextX = isRtl ? width - 310 : 310;
+
           ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(80, footerY, 200, 200);
-          ctx.drawImage(img, 90, footerY + 10, 180, 180);
+          ctx.fillRect(qrX, footerY, 200, 200);
+          ctx.drawImage(img, qrX + 10, footerY + 10, 180, 180);
 
           ctx.fillStyle = '#F8FAFC';
           ctx.font = '700 32px "Outfit", sans-serif';
-          ctx.fillText('Scan to Apply on BuildHire', 310, footerY + 75);
+          ctx.fillText(
+            isRtl ? 'امسح الرمز للتقديم عبر BuildHire' : 'Scan to Apply on BuildHire',
+            footerTextX,
+            footerY + 75
+          );
 
           ctx.fillStyle = '#94A3B8';
           ctx.font = '400 24px "JetBrains Mono", monospace';
-          ctx.fillText(`UTM Tracked · ${job.slug.slice(0, 34)}`, 310, footerY + 125);
+          ctx.fillText(`UTM · ${job.slug.slice(0, 34)}`, footerTextX, footerY + 125);
           setRendering(false);
         };
         img.src = qrDataUrl;
@@ -302,7 +357,7 @@ export function SocialShareStudio({
     return () => {
       active = false;
     };
-  }, [job, aspect, imageMode]);
+  }, [job, aspect, imageMode, lang, localized, dropdowns.employmentTypes]);
 
   const handleSaveMediaToJob = async (
     nextMode: ShareImageMode = imageMode,
@@ -407,7 +462,7 @@ export function SocialShareStudio({
       onPushToast({
         tone: 'success',
         title: lang === 'en' ? 'Job link copied' : 'تم نسخ رابط الوظيفة',
-        message: `${job.title} · utm_source=copy_link`,
+        message: `${localized.title} · utm_source=copy_link`,
       });
     } catch {
       onPushToast({
@@ -423,8 +478,8 @@ export function SocialShareStudio({
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         const sharePayload: ShareData = {
-          title: `${job.title} — ${job.companyName}`,
-          text: buildJobShareText(job, lang),
+          title: `${localized.title} — ${localized.companyName}`,
+          text: buildJobShareText(localizedShareJob, lang),
           url: utmUrl,
         };
 
@@ -565,7 +620,7 @@ export function SocialShareStudio({
 
       <div className="flex flex-wrap gap-2">
         {DIRECT_SOCIAL_CHANNELS.map((ch) => {
-          const href = buildSocialShareTargetUrl(ch.id, job, undefined, lang);
+          const href = buildSocialShareTargetUrl(ch.id, localizedShareJob, undefined, lang);
           return (
             <a
               key={ch.id}
@@ -577,7 +632,7 @@ export function SocialShareStudio({
                 onPushToast({
                   tone: 'success',
                   title: lang === 'en' ? `Sharing on ${ch.label}` : `جاري المشاركة عبر ${ch.label}`,
-                  message: `${job.title} · utm_source=${ch.id.toLowerCase()}`,
+                  message: `${localized.title} · utm_source=${ch.id.toLowerCase()}`,
                 });
               }}
               className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-secondary/60"
@@ -819,7 +874,7 @@ export function SocialShareStudio({
                 <div className="flex justify-center overflow-hidden rounded-lg border border-border bg-slate-950 p-3">
                   <img
                     src={customImageUrl}
-                    alt={`${job.title} custom share image`}
+                    alt={`${localized.title} custom share image`}
                     referrerPolicy="no-referrer"
                     className="max-h-72 max-w-full rounded-md object-contain"
                   />

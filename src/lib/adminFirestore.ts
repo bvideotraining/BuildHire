@@ -54,6 +54,7 @@ import {
   shouldGrantAdminRecord,
   type PendingRoleChange,
 } from './roleSync';
+import { isCatalogJobId, mergeDeletedJobIds } from './jobModeration';
 import type { JobDoc, JobStatus } from './jobsFirestore';
 
 export type UserAccountStatus = 'ACTIVE' | 'SUSPENDED';
@@ -77,7 +78,8 @@ export type AuditActionType =
   | 'CERTIFICATE_REVOKED'
   | 'METRICS_SEEDED'
   | 'SETTINGS_UPDATED'
-  | 'RBAC_UPDATED';
+  | 'RBAC_UPDATED'
+  | 'SYSTEM_DATA_RESET';
 
 export type AuditSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
 
@@ -231,33 +233,40 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardSnapshot>
       id: d.id,
     }));
 
+    const deletedJobIds = new Set(catalogMod.deletedJobIds);
+    const pausedJobIds = new Set(catalogMod.pausedJobIds);
     const seedById = new Map(SEED_JOBS.map((j) => [j.id, j]));
-    const liveJobs: JobDoc[] = jobsSnap.docs.map((d) => {
-      const data = d.data() as Omit<JobDoc, 'source'>;
-      const seedMatch = seedById.get(d.id);
-      if (seedMatch && (data.country !== 'EG' || data.salaryCurrency === 'USD')) {
+    const liveJobs: JobDoc[] = jobsSnap.docs
+      .filter((d) => !deletedJobIds.has(d.id))
+      .map((d) => {
+        const data = d.data() as Omit<JobDoc, 'source'>;
+        const seedMatch = seedById.get(d.id);
+        if (seedMatch && (data.country !== 'EG' || data.salaryCurrency === 'USD')) {
+          return {
+            ...seedMatch,
+            ownerUid: data.ownerUid || 'seed-catalog',
+            status: data.status ?? seedMatch.status,
+            isUrgent: data.isUrgent ?? seedMatch.isUrgent,
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+            source: 'firestore',
+          };
+        }
         return {
-          ...seedMatch,
-          ownerUid: data.ownerUid || 'seed-catalog',
-          status: data.status ?? seedMatch.status,
-          isUrgent: data.isUrgent ?? seedMatch.isUrgent,
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
+          ...data,
+          id: d.id,
+          country: data.country || 'EG',
+          salaryCurrency:
+            !data.salaryCurrency || data.salaryCurrency === 'USD' ? 'L.E.' : data.salaryCurrency,
           source: 'firestore',
         };
-      }
-      return {
-        ...data,
-        id: d.id,
-        country: data.country || 'EG',
-        salaryCurrency:
-          !data.salaryCurrency || data.salaryCurrency === 'USD' ? 'L.E.' : data.salaryCurrency,
-        source: 'firestore',
-      };
-    });
+      });
     const liveJobIds = new Set(liveJobs.map((j) => j.id));
-    const catalogJobs: JobDoc[] = SEED_JOBS.filter((j) => !liveJobIds.has(j.id)).map((j) => ({
+    const catalogJobs: JobDoc[] = SEED_JOBS.filter(
+      (j) => !liveJobIds.has(j.id) && !deletedJobIds.has(j.id)
+    ).map((j) => ({
       ...j,
+      status: pausedJobIds.has(j.id) ? ('PAUSED' as JobStatus) : j.status,
       ownerUid: 'seed-catalog',
       source: 'catalog',
     }));
@@ -806,6 +815,60 @@ export async function verifyEmployerCompany(params: {
   }
 }
 
+async function writeCatalogModerationDoc(
+  actorUid: string,
+  state: {
+    hiddenSeekerUids: string[];
+    deletedSeekerUids: string[];
+    pausedJobIds: string[];
+    deletedJobIds: string[];
+  }
+): Promise<void> {
+  await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
+    id: 'catalogModeration',
+    hiddenSeekerUids: state.hiddenSeekerUids,
+    deletedSeekerUids: state.deletedSeekerUids,
+    pausedJobIds: state.pausedJobIds,
+    deletedJobIds: state.deletedJobIds,
+    updatedByUid: actorUid,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+function buildCatalogJobFirestorePayload(
+  job: JobDoc,
+  actorUid: string,
+  status: JobStatus,
+  isUrgent: boolean
+) {
+  const safeMin = Math.max(0, Math.round(Number(job.salaryMin) || 0));
+  const safeMax = Math.max(safeMin, Math.round(Number(job.salaryMax) || safeMin));
+  const currencyRaw =
+    !job.salaryCurrency || job.salaryCurrency === 'USD' ? 'L.E.' : String(job.salaryCurrency);
+  return {
+    id: job.id,
+    slug: (job.slug || job.id).slice(0, 160),
+    ownerUid: actorUid,
+    companyName: (job.companyName || 'BuildHire Contractor').trim().slice(0, 140),
+    categorySlug: (job.categorySlug || 'site-civil-engineering').trim().slice(0, 120),
+    title: (job.title || 'Construction Role').trim().slice(0, 180),
+    siteLocation: (job.siteLocation || 'Cairo').trim().slice(0, 120),
+    country: (job.country || 'EG').trim().slice(0, 10),
+    employmentType: (job.employmentType || 'FULL_TIME').trim().slice(0, 60),
+    experienceLevel: (job.experienceLevel || 'MID').trim().slice(0, 60),
+    salaryMin: safeMin,
+    salaryMax: safeMax,
+    salaryCurrency: currencyRaw.trim().slice(0, 6) || 'L.E.',
+    includeMonthlyPackage: job.includeMonthlyPackage !== false,
+    accommodationProvided: Boolean(job.accommodationProvided),
+    transportProvided: Boolean(job.transportProvided),
+    isUrgent,
+    status,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 export async function moderateJobPosting(params: {
   job: JobDoc;
   nextStatus: JobStatus;
@@ -815,30 +878,19 @@ export async function moderateJobPosting(params: {
 }): Promise<void> {
   const path = `jobs/${params.job.id}`;
   try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
     const ref = doc(db, 'jobs', params.job.id);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
-      await setDoc(ref, {
-        id: params.job.id,
-        slug: params.job.slug,
-        ownerUid: params.actorUid,
-        companyName: params.job.companyName,
-        categorySlug: params.job.categorySlug,
-        title: params.job.title,
-        siteLocation: params.job.siteLocation,
-        country: params.job.country,
-        employmentType: params.job.employmentType,
-        experienceLevel: params.job.experienceLevel,
-        salaryMin: params.job.salaryMin,
-        salaryMax: params.job.salaryMax,
-        salaryCurrency: params.job.salaryCurrency,
-        accommodationProvided: params.job.accommodationProvided,
-        transportProvided: params.job.transportProvided,
-        isUrgent: params.nextUrgent,
-        status: params.nextStatus,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        ref,
+        buildCatalogJobFirestorePayload(
+          params.job,
+          verifiedActorUid,
+          params.nextStatus,
+          params.nextUrgent
+        )
+      );
     } else {
       await updateDoc(ref, {
         status: params.nextStatus,
@@ -847,8 +899,18 @@ export async function moderateJobPosting(params: {
       });
     }
 
+    if (isCatalogJobId(params.job.id)) {
+      const current = await fetchCatalogModerationConfig();
+      const next = mergeDeletedJobIds(current, {
+        removeIds: [params.job.id],
+        pauseIds: params.nextStatus === 'PUBLISHED' ? [] : [params.job.id],
+        unpauseIds: params.nextStatus === 'PUBLISHED' ? [params.job.id] : [],
+      });
+      await writeCatalogModerationDoc(verifiedActorUid, next);
+    }
+
     await recordAuditLog({
-      actorUid: params.actorUid,
+      actorUid: verifiedActorUid,
       actorName: params.actorName,
       actorRole: 'ADMIN',
       action: 'JOB_MODERATED',
@@ -870,9 +932,19 @@ export async function deleteJobPostingAdmin(params: {
 }): Promise<void> {
   const path = `jobs/${params.jobId}`;
   try {
-    await deleteDoc(doc(db, 'jobs', params.jobId));
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    const ref = doc(db, 'jobs', params.jobId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await deleteDoc(ref);
+    }
+    if (isCatalogJobId(params.jobId)) {
+      const current = await fetchCatalogModerationConfig();
+      const next = mergeDeletedJobIds(current, { addIds: [params.jobId] });
+      await writeCatalogModerationDoc(verifiedActorUid, next);
+    }
     await recordAuditLog({
-      actorUid: params.actorUid,
+      actorUid: verifiedActorUid,
       actorName: params.actorName,
       actorRole: 'ADMIN',
       action: 'JOB_DELETED',
@@ -883,6 +955,136 @@ export async function deleteJobPostingAdmin(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function bulkPauseJobsAdmin(params: {
+  targets: JobDoc[];
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  const deduped = new Map<string, JobDoc>();
+  for (const job of params.targets) {
+    if (job.id && VALID_FIRESTORE_DOC_ID_RE.test(job.id) && !deduped.has(job.id)) {
+      deduped.set(job.id, job);
+    }
+  }
+  const safeTargets = Array.from(deduped.values());
+  if (safeTargets.length === 0) return 0;
+
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    const existingSnaps = await Promise.all(
+      safeTargets.map((job) => getDoc(doc(db, 'jobs', job.id)))
+    );
+
+    for (let i = 0; i < safeTargets.length; i += 350) {
+      const chunk = safeTargets.slice(i, i + 350);
+      const batch = writeBatch(db);
+      chunk.forEach((job, offset) => {
+        const snap = existingSnaps[i + offset];
+        const ref = doc(db, 'jobs', job.id);
+        if (snap.exists()) {
+          batch.update(ref, {
+            status: 'PAUSED',
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(
+            ref,
+            buildCatalogJobFirestorePayload(job, verifiedActorUid, 'PAUSED', job.isUrgent)
+          );
+        }
+      });
+      await batch.commit();
+    }
+
+    const catalogIds = safeTargets.filter((j) => isCatalogJobId(j.id)).map((j) => j.id);
+    if (catalogIds.length > 0) {
+      const current = await fetchCatalogModerationConfig();
+      const next = mergeDeletedJobIds(current, {
+        pauseIds: catalogIds,
+        removeIds: catalogIds,
+      });
+      await writeCatalogModerationDoc(verifiedActorUid, next);
+    }
+
+    const preview = safeTargets
+      .slice(0, 5)
+      .map((j) => j.title || j.id)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'JOB_MODERATED',
+      targetCollection: 'jobs',
+      targetId: safeTargets.length === 1 ? safeTargets[0].id : 'bulk-jobs-pause',
+      summary: `Bulk paused ${safeTargets.length} job posting(s): ${preview}`.slice(0, 400),
+      severity: 'WARNING',
+    });
+
+    return safeTargets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'jobs/bulk-pause');
+  }
+}
+
+export async function bulkDeleteJobsAdmin(params: {
+  targets: JobDoc[];
+  actorUid: string;
+  actorName: string;
+}): Promise<number> {
+  const deduped = new Map<string, JobDoc>();
+  for (const job of params.targets) {
+    if (job.id && VALID_FIRESTORE_DOC_ID_RE.test(job.id) && !deduped.has(job.id)) {
+      deduped.set(job.id, job);
+    }
+  }
+  const safeTargets = Array.from(deduped.values());
+  if (safeTargets.length === 0) return 0;
+
+  try {
+    const verifiedActorUid = await ensureVerifiedAdminUid(params.actorUid);
+    const existingSnaps = await Promise.all(
+      safeTargets.map((job) => getDoc(doc(db, 'jobs', job.id)))
+    );
+    const existingIds = safeTargets.filter((_, idx) => existingSnaps[idx].exists()).map((j) => j.id);
+
+    for (let i = 0; i < existingIds.length; i += 350) {
+      const chunk = existingIds.slice(i, i + 350);
+      const batch = writeBatch(db);
+      for (const jobId of chunk) {
+        batch.delete(doc(db, 'jobs', jobId));
+      }
+      await batch.commit();
+    }
+
+    const catalogIds = safeTargets.filter((j) => isCatalogJobId(j.id)).map((j) => j.id);
+    if (catalogIds.length > 0) {
+      const current = await fetchCatalogModerationConfig();
+      const next = mergeDeletedJobIds(current, { addIds: catalogIds });
+      await writeCatalogModerationDoc(verifiedActorUid, next);
+    }
+
+    const preview = safeTargets
+      .slice(0, 5)
+      .map((j) => j.title || j.id)
+      .join(', ');
+    await recordAuditLog({
+      actorUid: verifiedActorUid,
+      actorName: params.actorName,
+      actorRole: 'ADMIN',
+      action: 'JOB_DELETED',
+      targetCollection: 'jobs',
+      targetId: safeTargets.length === 1 ? safeTargets[0].id : 'bulk-jobs-delete',
+      summary: `Bulk deleted ${safeTargets.length} job posting(s): ${preview}`.slice(0, 400),
+      severity: 'CRITICAL',
+    });
+
+    return safeTargets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'jobs/bulk-delete');
   }
 }
 
@@ -1071,12 +1273,11 @@ async function syncCatalogModerationState(
 ): Promise<void> {
   const current = await fetchCatalogModerationConfig();
   const next = updater(current);
-  await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
-    id: 'catalogModeration',
+  await writeCatalogModerationDoc(actorUid, {
     hiddenSeekerUids: next.hiddenSeekerUids,
     deletedSeekerUids: next.deletedSeekerUids,
-    updatedByUid: actorUid,
-    updatedAt: serverTimestamp(),
+    pausedJobIds: current.pausedJobIds,
+    deletedJobIds: current.deletedJobIds,
   });
 }
 
@@ -1288,7 +1489,10 @@ export async function suspendAdminSeekerProfiles(params: {
       }
 
       if (isCatalogSeekerUid(target.uid)) {
-        catalogState = mergeCatalogModerationIds(catalogState, { hideUid: target.uid });
+        catalogState = {
+          ...catalogState,
+          ...mergeCatalogModerationIds(catalogState, { hideUid: target.uid }),
+        };
         catalogChanged = true;
       } else {
         void recordUserActivity({
@@ -1301,12 +1505,11 @@ export async function suspendAdminSeekerProfiles(params: {
     }
 
     if (catalogChanged) {
-      await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
-        id: 'catalogModeration',
+      await writeCatalogModerationDoc(verifiedActorUid, {
         hiddenSeekerUids: catalogState.hiddenSeekerUids,
         deletedSeekerUids: catalogState.deletedSeekerUids,
-        updatedByUid: verifiedActorUid,
-        updatedAt: serverTimestamp(),
+        pausedJobIds: catalogState.pausedJobIds,
+        deletedJobIds: catalogState.deletedJobIds,
       });
     }
 
@@ -1363,7 +1566,10 @@ export async function reactivateAdminSeekerProfiles(params: {
       }
 
       if (isCatalogSeekerUid(target.uid)) {
-        catalogState = mergeCatalogModerationIds(catalogState, { restoreUid: target.uid });
+        catalogState = {
+          ...catalogState,
+          ...mergeCatalogModerationIds(catalogState, { restoreUid: target.uid }),
+        };
         catalogChanged = true;
       } else {
         void recordUserActivity({
@@ -1376,12 +1582,11 @@ export async function reactivateAdminSeekerProfiles(params: {
     }
 
     if (catalogChanged) {
-      await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
-        id: 'catalogModeration',
+      await writeCatalogModerationDoc(verifiedActorUid, {
         hiddenSeekerUids: catalogState.hiddenSeekerUids,
         deletedSeekerUids: catalogState.deletedSeekerUids,
-        updatedByUid: verifiedActorUid,
-        updatedAt: serverTimestamp(),
+        pausedJobIds: catalogState.pausedJobIds,
+        deletedJobIds: catalogState.deletedJobIds,
       });
     }
 
@@ -1427,7 +1632,10 @@ export async function deleteAdminSeekerProfiles(params: {
       for (const target of chunk) {
         batch.delete(doc(db, 'seekerProfiles', target.uid));
         if (isCatalogSeekerUid(target.uid)) {
-          catalogState = mergeCatalogModerationIds(catalogState, { deleteUid: target.uid });
+          catalogState = {
+            ...catalogState,
+            ...mergeCatalogModerationIds(catalogState, { deleteUid: target.uid }),
+          };
           catalogChanged = true;
         }
       }
@@ -1435,12 +1643,11 @@ export async function deleteAdminSeekerProfiles(params: {
     }
 
     if (catalogChanged) {
-      await setDoc(doc(db, 'siteConfig', 'catalogModeration'), {
-        id: 'catalogModeration',
+      await writeCatalogModerationDoc(verifiedActorUid, {
         hiddenSeekerUids: catalogState.hiddenSeekerUids,
         deletedSeekerUids: catalogState.deletedSeekerUids,
-        updatedByUid: verifiedActorUid,
-        updatedAt: serverTimestamp(),
+        pausedJobIds: catalogState.pausedJobIds,
+        deletedJobIds: catalogState.deletedJobIds,
       });
     }
 

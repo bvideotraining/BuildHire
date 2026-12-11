@@ -89,6 +89,7 @@ export type CareerHubTab = 'applications' | 'inbox' | 'saved' | 'alerts';
 interface CareerHubWorkspaceProps {
   lang: Lang;
   initialTab?: CareerHubTab;
+  tabSyncNonce?: number;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: () => void;
   onOpenJobWorkspace: (jobId?: string) => void;
@@ -110,11 +111,13 @@ const CANDIDATE_QUICK_REPLIES = {
 function CareerHubWorkspaceInner({
   lang,
   initialTab = 'applications',
+  tabSyncNonce,
   onPushToast,
   onOpenJobWorkspace,
 }: {
   lang: Lang;
   initialTab?: CareerHubTab;
+  tabSyncNonce?: number;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onOpenJobWorkspace: (jobId?: string) => void;
 }) {
@@ -190,7 +193,7 @@ function CareerHubWorkspaceInner({
 
   useEffect(() => {
     setActiveTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, tabSyncNonce]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2383,6 +2386,7 @@ export function CareerHubWorkspace(props: CareerHubWorkspaceProps) {
       <CareerHubWorkspaceInner
         lang={props.lang}
         initialTab={props.initialTab}
+        tabSyncNonce={props.tabSyncNonce}
         onPushToast={props.onPushToast}
         onOpenJobWorkspace={props.onOpenJobWorkspace}
       />

@@ -413,6 +413,110 @@ export function canAccessMenuItem(
   return true;
 }
 
+export type ResolvedMenuNavigationAction =
+  | { type: 'PHASE'; phase: string }
+  | { type: 'BLOG' }
+  | { type: 'CMS_PAGE'; slug: string }
+  | { type: 'EXTERNAL_URL'; url: string }
+  | { type: 'NONE' };
+
+const KNOWN_PHASE_TARGETS = new Set([
+  'home',
+  'settings',
+  'career-hub',
+  'resume-bank',
+  'phase1',
+  'phase2',
+  'phase3',
+  'phase4',
+  'phase5',
+  'phase6',
+  'phase7',
+  'phase8',
+  'phase9',
+]);
+
+export function normalizeNavigationTarget(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/^[#/]+/, '');
+}
+
+export function resolveMenuNavigationAction(
+  item: Pick<SiteMenuItem, 'targetType' | 'targetValue'> & Partial<Pick<SiteMenuItem, 'id'>>,
+  pages: Array<Pick<CmsPageDoc, 'slug' | 'status' | 'kind'>>,
+  auth: {
+    isSignedIn: boolean;
+    isAdmin: boolean;
+    effectiveRole: string | null;
+    canSeeAdminOrEmployerMenu: boolean;
+    canSeeSeekerCareerHub: boolean;
+  }
+): ResolvedMenuNavigationAction {
+  if (item.targetType === 'EXTERNAL_URL') {
+    const safeUrl = sanitizeSafeUrl(item.targetValue, false);
+    if (!safeUrl || safeUrl === '#') return { type: 'NONE' };
+    return { type: 'EXTERNAL_URL', url: safeUrl };
+  }
+
+  if (item.targetType === 'BLOG') {
+    return { type: 'BLOG' };
+  }
+
+  const rawTrimmed = (item.targetValue ?? '').trim();
+  const normalized = normalizeNavigationTarget(rawTrimmed).toLowerCase();
+
+  if (item.targetType === 'CMS_PAGE') {
+    const cmsSlug = normalized.startsWith('cms-') ? normalized.slice(4) : normalizeNavigationTarget(rawTrimmed);
+    if (!cmsSlug) return { type: 'NONE' };
+    if (cmsSlug.toLowerCase() === 'blog') return { type: 'BLOG' };
+    if (cmsSlug.toLowerCase() === 'home') return { type: 'PHASE', phase: 'home' };
+    return { type: 'CMS_PAGE', slug: cmsSlug };
+  }
+
+  if (!canAccessMenuItem(item, auth)) {
+    return { type: 'NONE' };
+  }
+
+  if (normalized === 'blog') {
+    return { type: 'BLOG' };
+  }
+
+  if (normalized === 'settings') {
+    return auth.canSeeAdminOrEmployerMenu ? { type: 'PHASE', phase: 'settings' } : { type: 'NONE' };
+  }
+
+  if (KNOWN_PHASE_TARGETS.has(normalized)) {
+    if (normalized === 'career-hub' && !auth.canSeeSeekerCareerHub) {
+      return { type: 'NONE' };
+    }
+    if (
+      (normalized === 'phase9' || normalized === 'phase7' || normalized === 'resume-bank') &&
+      !auth.canSeeAdminOrEmployerMenu
+    ) {
+      return { type: 'NONE' };
+    }
+    if (
+      (normalized === 'phase1' || normalized === 'phase2' || normalized === 'phase3') &&
+      !auth.isAdmin
+    ) {
+      return { type: 'NONE' };
+    }
+    return { type: 'PHASE', phase: normalized };
+  }
+
+  const slugCandidate = normalized.startsWith('cms-') ? normalized.slice(4) : normalized;
+  const pageMatch = pages.find(
+    (p) => p.slug.toLowerCase() === slugCandidate && p.status === 'PUBLISHED'
+  );
+  if (pageMatch) {
+    if (pageMatch.kind === 'POST' || pageMatch.slug === 'blog') {
+      return { type: 'BLOG' };
+    }
+    return { type: 'CMS_PAGE', slug: pageMatch.slug };
+  }
+
+  return { type: 'NONE' };
+}
+
 export function mergeMenuItemsWithShowInMenuPages(
   menuItems: SiteMenuItem[],
   pages: CmsPageDoc[]

@@ -1,6 +1,10 @@
+import { useMemo } from 'react';
 import { AlertTriangle, Building2, ExternalLink, MapPin } from 'lucide-react';
 import type { Lang } from '../../data/productPlan';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import type { JobDoc } from '../../lib/jobsFirestore';
+import { resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
 import { dispatchOpenSharedJob } from '../../lib/socialShare';
 import { Button } from '../ui/button';
@@ -25,6 +29,14 @@ export function ShareJobDialog({
   onShareLogged,
   onJobUpdated,
 }: ShareJobDialogProps) {
+  const { dropdowns } = useSiteConfig();
+  const jobList = useMemo(() => (job ? [job] : []), [job]);
+  const { translationsByJobId } = useJobTranslations(jobList, lang);
+  const localized = useMemo(() => {
+    if (!job) return null;
+    return resolveLocalizedJob(job, lang, translationsByJobId[job.id], dropdowns.cities);
+  }, [job, lang, translationsByJobId, dropdowns.cities]);
+
   return (
     <Dialog
       open={Boolean(job)}
@@ -33,8 +45,8 @@ export function ShareJobDialog({
       title={
         job
           ? lang === 'en'
-            ? `Share Job Post: ${job.title}`
-            : `مشاركة الوظيفة: ${job.title}`
+            ? `Share Job Post: ${localized?.title || job.title}`
+            : `مشاركة الوظيفة: ${localized?.title || job.title}`
           : lang === 'en'
             ? 'Share Job Post'
             : 'مشاركة الوظيفة'
@@ -50,7 +62,7 @@ export function ShareJobDialog({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/35 px-3.5 py-2.5 text-xs">
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-foreground">{job.title}</span>
+                <span className="font-semibold text-foreground">{localized?.title || job.title}</span>
                 <StatusMarker
                   tone={
                     job.status === 'PUBLISHED'
@@ -66,12 +78,12 @@ export function ShareJobDialog({
               <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
                 <span className="inline-flex items-center gap-1 font-medium text-foreground">
                   <Building2 className="h-3 w-3" aria-hidden="true" />
-                  {job.companyName}
+                  {localized?.companyName || job.companyName}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="h-3 w-3" aria-hidden="true" />
-                  {job.siteLocation}, {job.country}
+                  {localized?.location || `${job.siteLocation}, ${job.country}`}
                 </span>
               </div>
             </div>

@@ -17,6 +17,7 @@ import { shareResumeWithEmployer } from './resumesApi';
 import { SEED_JOBS, type SeedJob } from '../db/seedData';
 import {
   db,
+  fetchCatalogModerationConfig,
   handleFirestoreError,
   isFirestoreOfflineError,
   OperationType,
@@ -37,6 +38,7 @@ import {
   sanitizeShareImageUrl,
   type ShareImageMode,
 } from './jobShareMedia';
+import { resolveLocalizedJob, type PartialJobTranslation } from './jobLocalization';
 
 export type EmploymentType = 'FULL_TIME' | 'CONTRACT' | 'DAY_RATE' | 'SEASONAL' | (string & {});
 export type ExperienceLevel = 'ENTRY' | 'MID' | 'SENIOR' | 'LEAD' | (string & {});
@@ -64,8 +66,10 @@ export interface JobDoc {
   slug: string;
   ownerUid: string;
   companyName: string;
+  companyNameAr?: string;
   categorySlug: string;
   title: string;
+  titleAr?: string;
   siteLocation: string;
   country: string;
   employmentType: EmploymentType;
@@ -79,13 +83,18 @@ export interface JobDoc {
   isUrgent: boolean;
   status: JobStatus;
   description?: string;
+  descriptionAr?: string;
   requirements?: string;
+  requirementsAr?: string;
   noticePeriod?: string;
+  noticePeriodAr?: string;
   benefits?: string;
+  benefitsAr?: string;
   companyUrl?: string;
   openings?: number;
   deadline?: string;
   screeningQuestion?: string;
+  screeningQuestionAr?: string;
   shareImageMode?: ShareImageMode;
   shareImageUrl?: string;
   shareImageWidth?: number;
@@ -99,8 +108,10 @@ export interface JobDoc {
 export interface JobInput {
   id?: string;
   companyName: string;
+  companyNameAr?: string;
   categorySlug: string;
   title: string;
+  titleAr?: string;
   siteLocation: string;
   country: string;
   employmentType: EmploymentType;
@@ -114,13 +125,18 @@ export interface JobInput {
   isUrgent: boolean;
   status: JobStatus;
   description: string;
+  descriptionAr?: string;
   requirements: string;
+  requirementsAr?: string;
   noticePeriod: string;
+  noticePeriodAr?: string;
   benefits: string;
+  benefitsAr?: string;
   companyUrl: string;
   openings: number;
   deadline: string;
   screeningQuestion: string;
+  screeningQuestionAr?: string;
   shareImageMode?: ShareImageMode;
   shareImageUrl?: string;
   shareImageWidth?: number;
@@ -339,22 +355,61 @@ export function deriveJobStructuredDetails(
     | 'noticePeriod'
     | 'benefits'
     | 'companyUrl'
-  > & { source?: 'firestore' | 'catalog' },
+    | 'titleAr'
+    | 'companyNameAr'
+    | 'descriptionAr'
+    | 'requirementsAr'
+    | 'noticePeriodAr'
+    | 'benefitsAr'
+    | 'screeningQuestionAr'
+  > & { id?: string; country?: string; screeningQuestion?: string; source?: 'firestore' | 'catalog' },
   lang: 'en' | 'ar' = 'en',
-  locationLabel?: string
+  locationLabel?: string,
+  cachedTranslation?: PartialJobTranslation
 ): StructuredJobDetails {
-  const resolvedCity = locationLabel || job.siteLocation;
+  const localized = resolveLocalizedJob(
+    {
+      id: job.id || '',
+      title: job.title,
+      companyName: job.companyName,
+      siteLocation: job.siteLocation,
+      country: job.country || 'EG',
+      description: job.description,
+      requirements: job.requirements,
+      noticePeriod: job.noticePeriod,
+      benefits: job.benefits,
+      screeningQuestion: job.screeningQuestion,
+      source: job.source,
+      titleAr: job.titleAr,
+      companyNameAr: job.companyNameAr,
+      descriptionAr: job.descriptionAr,
+      requirementsAr: job.requirementsAr,
+      noticePeriodAr: job.noticePeriodAr,
+      benefitsAr: job.benefitsAr,
+      screeningQuestionAr: job.screeningQuestionAr,
+    },
+    lang,
+    cachedTranslation
+  );
+
+  const resolvedCity = locationLabel || localized.cityLabel || job.siteLocation;
   const location =
     lang === 'en' ? `${resolvedCity}, Egypt` : `${resolvedCity}، مصر`;
 
-  const useLocalizedCatalogRole = job.source === 'catalog' && lang === 'ar';
+  const hasLocalizedCatalogDescription = Boolean(
+    job.descriptionAr?.trim() ||
+      cachedTranslation?.description?.trim() ||
+      (job.id && localized.description && localized.description !== (job.description?.trim() || ''))
+  );
+  const useLocalizedCatalogRole =
+    job.source === 'catalog' && lang === 'ar' && !hasLocalizedCatalogDescription;
   const role =
-    (!useLocalizedCatalogRole ? job.description?.trim() : '') ||
+    (!useLocalizedCatalogRole ? localized.description : '') ||
     (lang === 'en'
-      ? `${job.companyName} is seeking a ${job.title} to lead daily execution, reporting, and quality coordination for project operations in ${resolvedCity}.`
-      : `تعلن ${job.companyName} عن حاجتها إلى ${job.title} لتولي التنفيذ اليومي وإعداد التقارير وضبط الجودة في عمليات المشروع بمدينة ${resolvedCity}.`);
+      ? `${localized.companyName} is seeking a ${localized.title} to lead daily execution, reporting, and quality coordination for project operations in ${resolvedCity}.`
+      : `تعلن ${localized.companyName} عن حاجتها إلى ${localized.title} لتولي التنفيذ اليومي وإعداد التقارير وضبط الجودة في عمليات المشروع بمدينة ${resolvedCity}.`);
 
-  let requirements = job.requirements?.trim() || '';
+  let requirements = localized.requirements;
   if (!requirements) {
     const catReq =
       lang === 'en'
@@ -375,7 +430,7 @@ export function deriveJobStructuredDetails(
     requirements = `${yearsReq} ${catReq}${certsText}`.trim();
   }
 
-  let noticePeriod = job.noticePeriod?.trim() || '';
+  let noticePeriod = localized.noticePeriod;
   if (!noticePeriod) {
     if (job.isUrgent) {
       noticePeriod = lang === 'en' ? 'Immediate / Max 15 Days' : 'فوري / بحد أقصى 15 يوماً';
@@ -388,7 +443,7 @@ export function deriveJobStructuredDetails(
 
   const monthlyPackage = formatPackageDisclosureLabel(job, lang, 'full');
 
-  let benefits = job.benefits?.trim() || '';
+  let benefits = localized.benefits;
   if (!benefits) {
     const perks: string[] = [];
     if (job.accommodationProvided) {
@@ -532,11 +587,20 @@ export async function fetchPublishedJobs(): Promise<JobDoc[]> {
   );
 
   try {
-    const snap = await getDocs(query(collection(db, 'jobs'), where('status', '==', 'PUBLISHED')));
+    const [snap, catalogMod] = await Promise.all([
+      getDocs(query(collection(db, 'jobs'), where('status', '==', 'PUBLISHED'))),
+      fetchCatalogModerationConfig(),
+    ]);
+    const deletedJobIds = new Set(catalogMod.deletedJobIds);
+    const pausedJobIds = new Set(catalogMod.pausedJobIds);
     const liveJobs: JobDoc[] = [];
     const seenIds = new Set<string>();
 
     for (const docSnap of snap.docs) {
+      if (deletedJobIds.has(docSnap.id) || pausedJobIds.has(docSnap.id)) {
+        seenIds.add(docSnap.id);
+        continue;
+      }
       const data = docSnap.data() as Omit<JobDoc, 'source' | 'requiredCerts'>;
       const catalogMatch = catalogById.get(docSnap.id);
       const normalized = normalizeJobToEgypt(data, docSnap.id, catalogMatch);
@@ -552,7 +616,9 @@ export async function fetchPublishedJobs(): Promise<JobDoc[]> {
       }
     }
 
-    const remainingCatalog = SEED_JOBS.filter((s) => !seenIds.has(s.id)).map(seedToJobDoc);
+    const remainingCatalog = SEED_JOBS.filter(
+      (s) => !seenIds.has(s.id) && !deletedJobIds.has(s.id) && !pausedJobIds.has(s.id)
+    ).map(seedToJobDoc);
     return [...liveJobs, ...remainingCatalog];
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
@@ -573,18 +639,11 @@ export async function fetchJobBySlugOrId(
   const catalogById = new Map<string, JobDoc>(
     SEED_JOBS.map((item) => [item.id, seedToJobDoc(item)])
   );
+  const catalogMod = await fetchCatalogModerationConfig();
+  const deletedJobIds = new Set(catalogMod.deletedJobIds);
+  const pausedJobIds = new Set(catalogMod.pausedJobIds);
 
-  // 1. Check catalog entries first
-  const catalogMatch = SEED_JOBS.find(
-    (s) =>
-      (cleanTarget && (s.slug === cleanTarget || s.id === cleanTarget)) ||
-      (cleanCampaignId && s.id === cleanCampaignId)
-  );
-  if (catalogMatch) {
-    return seedToJobDoc(catalogMatch);
-  }
-
-  // 2. Try direct Firestore document get by campaign ID or target ID
+  // 1. Try direct Firestore document get by campaign ID or target ID
   const candidateIds = Array.from(
     new Set(
       [cleanCampaignId, cleanTarget]
@@ -594,6 +653,9 @@ export async function fetchJobBySlugOrId(
   );
 
   for (const id of candidateIds) {
+    if (deletedJobIds.has(id)) {
+      return null;
+    }
     try {
       const snap = await getDoc(doc(db, 'jobs', id));
       if (snap.exists()) {
@@ -606,7 +668,7 @@ export async function fetchJobBySlugOrId(
     }
   }
 
-  // 3. Query published jobs by exact slug
+  // 2. Query published jobs by exact slug
   if (cleanTarget) {
     try {
       const snap = await getDocs(
@@ -617,6 +679,9 @@ export async function fetchJobBySlugOrId(
         )
       );
       for (const docSnap of snap.docs) {
+        if (deletedJobIds.has(docSnap.id) || pausedJobIds.has(docSnap.id)) {
+          continue;
+        }
         const data = docSnap.data() as Omit<JobDoc, 'source' | 'requiredCerts'>;
         const normalized = normalizeJobToEgypt(data, docSnap.id, catalogById.get(docSnap.id));
         if (normalized) return normalized;
@@ -624,6 +689,16 @@ export async function fetchJobBySlugOrId(
     } catch {
       // Non-blocking fallback
     }
+  }
+
+  // 3. Fall back to active seeded catalog entries not deleted or paused
+  const catalogMatch = SEED_JOBS.find(
+    (s) =>
+      (cleanTarget && (s.slug === cleanTarget || s.id === cleanTarget)) ||
+      (cleanCampaignId && s.id === cleanCampaignId)
+  );
+  if (catalogMatch && !deletedJobIds.has(catalogMatch.id) && !pausedJobIds.has(catalogMatch.id)) {
+    return seedToJobDoc(catalogMatch);
   }
 
   return null;
@@ -668,7 +743,9 @@ export async function saveEmployerJob(
   const openings = Math.max(1, Math.min(500, Math.round(Number(input.openings) || 1)));
 
   const cleanTitle = input.title.trim().slice(0, 180);
+  const cleanTitleAr = (input.titleAr ?? '').trim().slice(0, 220);
   const cleanCompany = input.companyName.trim().slice(0, 140);
+  const cleanCompanyAr = (input.companyNameAr ?? '').trim().slice(0, 180);
   const cleanLocation = input.siteLocation.trim().slice(0, 120) || 'Cairo';
   const cleanCountry = 'EG';
   const cleanCurrency = (input.salaryCurrency && input.salaryCurrency !== 'USD' ? input.salaryCurrency : 'L.E.')
@@ -676,12 +753,17 @@ export async function saveEmployerJob(
     .toUpperCase()
     .slice(0, 6);
   const cleanDescription = input.description.trim().slice(0, 2000);
+  const cleanDescriptionAr = (input.descriptionAr ?? '').trim().slice(0, 2400);
   const cleanRequirements = input.requirements.trim().slice(0, 1500);
+  const cleanRequirementsAr = (input.requirementsAr ?? '').trim().slice(0, 1800);
   const cleanNoticePeriod = input.noticePeriod.trim().slice(0, 80);
+  const cleanNoticePeriodAr = (input.noticePeriodAr ?? '').trim().slice(0, 120);
   const cleanBenefits = input.benefits.trim().slice(0, 800);
+  const cleanBenefitsAr = (input.benefitsAr ?? '').trim().slice(0, 1000);
   const cleanCompanyUrl = sanitizeCompanyUrl(input.companyUrl).slice(0, 300);
   const cleanDeadline = input.deadline.trim().slice(0, 40);
   const cleanScreening = input.screeningQuestion.trim().slice(0, 240);
+  const cleanScreeningAr = (input.screeningQuestionAr ?? '').trim().slice(0, 300);
   const includeMonthlyPackage = input.includeMonthlyPackage !== false;
   const shareImageMode = normalizeShareImageMode(input.shareImageMode);
   const cleanShareImageUrl =
@@ -704,8 +786,10 @@ export async function saveEmployerJob(
         slug,
         ownerUid,
         companyName: cleanCompany,
+        companyNameAr: cleanCompanyAr,
         categorySlug: input.categorySlug,
         title: cleanTitle,
+        titleAr: cleanTitleAr,
         siteLocation: cleanLocation,
         country: cleanCountry,
         employmentType: input.employmentType,
@@ -719,13 +803,18 @@ export async function saveEmployerJob(
         isUrgent: Boolean(input.isUrgent),
         status: input.status,
         description: cleanDescription,
+        descriptionAr: cleanDescriptionAr,
         requirements: cleanRequirements,
+        requirementsAr: cleanRequirementsAr,
         noticePeriod: cleanNoticePeriod,
+        noticePeriodAr: cleanNoticePeriodAr,
         benefits: cleanBenefits,
+        benefitsAr: cleanBenefitsAr,
         companyUrl: cleanCompanyUrl,
         openings,
         deadline: cleanDeadline,
         screeningQuestion: cleanScreening,
+        screeningQuestionAr: cleanScreeningAr,
         shareImageMode,
         shareImageUrl: cleanShareImageUrl,
         shareImageWidth: cleanShareImageWidth,
@@ -745,8 +834,10 @@ export async function saveEmployerJob(
         slug,
         ownerUid,
         companyName: cleanCompany,
+        companyNameAr: cleanCompanyAr,
         categorySlug: input.categorySlug,
         title: cleanTitle,
+        titleAr: cleanTitleAr,
         siteLocation: cleanLocation,
         country: cleanCountry,
         employmentType: input.employmentType,
@@ -760,13 +851,18 @@ export async function saveEmployerJob(
         isUrgent: Boolean(input.isUrgent),
         status: input.status,
         description: cleanDescription,
+        descriptionAr: cleanDescriptionAr,
         requirements: cleanRequirements,
+        requirementsAr: cleanRequirementsAr,
         noticePeriod: cleanNoticePeriod,
+        noticePeriodAr: cleanNoticePeriodAr,
         benefits: cleanBenefits,
+        benefitsAr: cleanBenefitsAr,
         companyUrl: cleanCompanyUrl,
         openings,
         deadline: cleanDeadline,
         screeningQuestion: cleanScreening,
+        screeningQuestionAr: cleanScreeningAr,
         shareImageMode,
         shareImageUrl: cleanShareImageUrl,
         shareImageWidth: cleanShareImageWidth,
@@ -777,6 +873,8 @@ export async function saveEmployerJob(
 
     await updateDoc(ref, {
       title: cleanTitle,
+      titleAr: cleanTitleAr,
+      companyNameAr: cleanCompanyAr,
       categorySlug: input.categorySlug,
       siteLocation: cleanLocation,
       country: cleanCountry,
@@ -790,13 +888,18 @@ export async function saveEmployerJob(
       isUrgent: Boolean(input.isUrgent),
       status: input.status,
       description: cleanDescription,
+      descriptionAr: cleanDescriptionAr,
       requirements: cleanRequirements,
+      requirementsAr: cleanRequirementsAr,
       noticePeriod: cleanNoticePeriod,
+      noticePeriodAr: cleanNoticePeriodAr,
       benefits: cleanBenefits,
+      benefitsAr: cleanBenefitsAr,
       companyUrl: cleanCompanyUrl,
       openings,
       deadline: cleanDeadline,
       screeningQuestion: cleanScreening,
+      screeningQuestionAr: cleanScreeningAr,
       shareImageMode,
       shareImageUrl: cleanShareImageUrl,
       shareImageWidth: cleanShareImageWidth,
@@ -814,6 +917,8 @@ export async function saveEmployerJob(
     return {
       ...existingData,
       title: cleanTitle,
+      titleAr: cleanTitleAr,
+      companyNameAr: cleanCompanyAr,
       categorySlug: input.categorySlug,
       siteLocation: cleanLocation,
       country: cleanCountry,
@@ -827,13 +932,18 @@ export async function saveEmployerJob(
       isUrgent: Boolean(input.isUrgent),
       status: input.status,
       description: cleanDescription,
+      descriptionAr: cleanDescriptionAr,
       requirements: cleanRequirements,
+      requirementsAr: cleanRequirementsAr,
       noticePeriod: cleanNoticePeriod,
+      noticePeriodAr: cleanNoticePeriodAr,
       benefits: cleanBenefits,
+      benefitsAr: cleanBenefitsAr,
       companyUrl: cleanCompanyUrl,
       openings,
       deadline: cleanDeadline,
       screeningQuestion: cleanScreening,
+      screeningQuestionAr: cleanScreeningAr,
       shareImageMode,
       shareImageUrl: cleanShareImageUrl,
       shareImageWidth: cleanShareImageWidth,

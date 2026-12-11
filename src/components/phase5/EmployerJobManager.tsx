@@ -5,6 +5,7 @@ import {
   Download,
   FileSpreadsheet,
   ImagePlus,
+  Languages,
   Pause,
   Play,
   Plus,
@@ -12,6 +13,7 @@ import {
   Ruler,
   Search,
   Share2,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -57,6 +59,8 @@ import {
   sanitizeShareImageUrl,
   SOCIAL_IMAGE_DIMENSION_GUIDES,
 } from '../../lib/jobShareMedia';
+import { resolveLocalizedJob, translateJobsBatch } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import { SHARE_LOGGED_EVENT } from '../../lib/socialShare';
 import { ProtectedRoute } from '../phase4/ProtectedRoute';
 import { Button } from '../ui/button';
@@ -107,6 +111,13 @@ const INITIAL_FORM: JobInput = {
   openings: 2,
   deadline: '',
   screeningQuestion: '',
+  titleAr: '',
+  companyNameAr: '',
+  descriptionAr: '',
+  requirementsAr: '',
+  noticePeriodAr: '',
+  benefitsAr: '',
+  screeningQuestionAr: '',
   shareImageMode: 'QR_CODE',
   shareImageUrl: '',
   shareImageWidth: 0,
@@ -158,7 +169,9 @@ export function EmployerJobManager({
   const [downloadingCvAppId, setDownloadingCvAppId] = useState<string | null>(null);
   const [sharingJob, setSharingJob] = useState<JobDoc | null>(null);
   const [processingShareImage, setProcessingShareImage] = useState(false);
+  const [translatingToAr, setTranslatingToAr] = useState(false);
   const shareImageInputRef = useRef<HTMLInputElement | null>(null);
+  const { translationsByJobId } = useJobTranslations(myJobs, lang);
 
   const loadEmployerWorkspace = useCallback(async () => {
     if (!user || !user.emailVerified) return;
@@ -377,6 +390,13 @@ export function EmployerJobManager({
       openings: job.openings || 1,
       deadline: job.deadline || '',
       screeningQuestion: job.screeningQuestion || '',
+      titleAr: job.titleAr ? `${job.titleAr} (نسخة)` : '',
+      companyNameAr: job.companyNameAr || '',
+      descriptionAr: job.descriptionAr || '',
+      requirementsAr: job.requirementsAr || '',
+      noticePeriodAr: job.noticePeriodAr || '',
+      benefitsAr: job.benefitsAr || '',
+      screeningQuestionAr: job.screeningQuestionAr || '',
       shareImageMode: normalizeShareImageMode(job.shareImageMode),
       shareImageUrl: sanitizeShareImageUrl(job.shareImageUrl),
       shareImageWidth: job.shareImageWidth || 0,
@@ -412,12 +432,87 @@ export function EmployerJobManager({
       openings: job.openings || 1,
       deadline: job.deadline || '',
       screeningQuestion: job.screeningQuestion || '',
+      titleAr: job.titleAr || '',
+      companyNameAr: job.companyNameAr || '',
+      descriptionAr: job.descriptionAr || '',
+      requirementsAr: job.requirementsAr || '',
+      noticePeriodAr: job.noticePeriodAr || '',
+      benefitsAr: job.benefitsAr || '',
+      screeningQuestionAr: job.screeningQuestionAr || '',
       shareImageMode: normalizeShareImageMode(job.shareImageMode),
       shareImageUrl: sanitizeShareImageUrl(job.shareImageUrl),
       shareImageWidth: job.shareImageWidth || 0,
       shareImageHeight: job.shareImageHeight || 0,
     });
     setSubTab('editor');
+  };
+
+  const handleAutoTranslateToArabic = async () => {
+    if (!form.title.trim() && !form.description.trim()) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Enter Job Fields First' : 'أدخل بيانات الوظيفة أولاً',
+        message:
+          lang === 'en'
+            ? 'Fill in the English title or description before translating to Arabic.'
+            : 'اكتب المسمى الوظيفي أو الوصف قبل تشغيل الترجمة التلقائية.',
+      });
+      return;
+    }
+    setTranslatingToAr(true);
+    try {
+      const draftId = form.id || 'draft-job';
+      const result = await translateJobsBatch(
+        [
+          {
+            id: draftId,
+            title: form.title,
+            companyName: form.companyName,
+            siteLocation: form.siteLocation,
+            country: form.country,
+            description: form.description,
+            requirements: form.requirements,
+            benefits: form.benefits,
+            noticePeriod: form.noticePeriod,
+            screeningQuestion: form.screeningQuestion,
+          },
+        ],
+        'ar',
+        { force: true }
+      );
+      const translated = result[draftId];
+      if (!translated) {
+        onPushToast({
+          tone: 'warning',
+          title: lang === 'en' ? 'Translation Unavailable' : 'تعذرت الترجمة حالياً',
+          message:
+            lang === 'en'
+              ? 'You can still enter the Arabic fields manually below.'
+              : 'يمكنك إدخال الحقول العربية يدوياً في القسم أدناه.',
+        });
+        return;
+      }
+      setForm((prev) => ({
+        ...prev,
+        titleAr: translated.title ?? prev.titleAr ?? '',
+        companyNameAr: translated.companyName ?? prev.companyNameAr ?? '',
+        descriptionAr: translated.description ?? prev.descriptionAr ?? '',
+        requirementsAr: translated.requirements ?? prev.requirementsAr ?? '',
+        benefitsAr: translated.benefits ?? prev.benefitsAr ?? '',
+        noticePeriodAr: translated.noticePeriod ?? prev.noticePeriodAr ?? '',
+        screeningQuestionAr: translated.screeningQuestion ?? prev.screeningQuestionAr ?? '',
+      }));
+      onPushToast({
+        tone: 'success',
+        title: lang === 'en' ? 'Arabic Fields Populated' : 'تمت الترجمة للعربية',
+        message:
+          lang === 'en'
+            ? 'Review the translated Arabic fields and save the job posting.'
+            : 'راجع الحقول العربية المترجمة ثم احفظ الإعلان.',
+      });
+    } finally {
+      setTranslatingToAr(false);
+    }
   };
 
   const handleCustomShareImageUpload = async (file: File | undefined) => {
@@ -509,7 +604,7 @@ export function EmployerJobManager({
                     {editingJob
                       ? lang === 'en'
                         ? `Editing: ${editingJob.title}`
-                        : `تعديل: ${editingJob.title}`
+                        : `تعديل: ${resolveLocalizedJob(editingJob, lang, translationsByJobId[editingJob.id], dropdowns.cities).title}`
                       : lang === 'en'
                         ? 'Create Structured Job Posting'
                         : 'إنشاء إعلان وظيفي جديد'}
@@ -897,6 +992,160 @@ export function EmployerJobManager({
                   </div>
                 </div>
 
+                <details className="rounded-lg border border-border bg-secondary/20 p-4">
+                  <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-semibold text-foreground">
+                    <span className="inline-flex items-center gap-2">
+                      <Languages className="h-4 w-4 text-primary" aria-hidden="true" />
+                      <span>
+                        {lang === 'en'
+                          ? 'Arabic Translation Fields (Optional)'
+                          : 'بيانات الإعلان باللغة العربية (اختياري)'}
+                      </span>
+                    </span>
+                    <span className="text-xs font-normal text-muted-foreground">
+                      {lang === 'en'
+                        ? 'Auto-translated for visitors if left blank'
+                        : 'تُترجم تلقائياً عند التصفح بالعربية إذا تُركت فارغة'}
+                    </span>
+                  </summary>
+
+                  <div className="mt-4 space-y-4 border-t border-border pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground">
+                        {lang === 'en'
+                          ? 'Provide exact Arabic wording or generate an AI translation draft from the English fields.'
+                          : 'أدخل الصياغة العربية المعتمدة أو قم بتوليد ترجمة تلقائية من الحقول الإنجليزية.'}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={translatingToAr}
+                        onClick={() => void handleAutoTranslateToArabic()}
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                        <span>
+                          {translatingToAr
+                            ? lang === 'en'
+                              ? 'Translating...'
+                              : 'جاري الترجمة...'
+                            : lang === 'en'
+                              ? 'Auto-Translate to Arabic'
+                              : 'ترجمة تلقائية للعربية'}
+                        </span>
+                      </Button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-title-ar">
+                          {lang === 'en' ? 'Job Title (Arabic)' : 'المسمى الوظيفي (بالعربية)'}
+                        </Label>
+                        <Input
+                          id="ej-title-ar"
+                          dir="rtl"
+                          maxLength={220}
+                          value={form.titleAr ?? ''}
+                          onChange={(e) => setForm((p) => ({ ...p, titleAr: e.target.value }))}
+                          placeholder="مثال: مدير المشتريات"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-company-ar">
+                          {lang === 'en' ? 'Company Name (Arabic)' : 'اسم الشركة (بالعربية)'}
+                        </Label>
+                        <Input
+                          id="ej-company-ar"
+                          dir="rtl"
+                          maxLength={180}
+                          value={form.companyNameAr ?? ''}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, companyNameAr: e.target.value }))
+                          }
+                          placeholder="مثال: مجموعة الشرق الأوسط للمقاولات"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-notice-ar">
+                          {lang === 'en' ? 'Notice Period (Arabic)' : 'فترة الإشعار (بالعربية)'}
+                        </Label>
+                        <Input
+                          id="ej-notice-ar"
+                          dir="rtl"
+                          maxLength={120}
+                          value={form.noticePeriodAr ?? ''}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, noticePeriodAr: e.target.value }))
+                          }
+                          placeholder="مثال: 15 – 30 يوماً"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-desc-ar">
+                          {lang === 'en' ? 'Role Scope (Arabic)' : 'الدور الوظيفي (بالعربية)'}
+                        </Label>
+                        <Textarea
+                          id="ej-desc-ar"
+                          dir="rtl"
+                          maxLength={2400}
+                          value={form.descriptionAr ?? ''}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, descriptionAr: e.target.value }))
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-req-ar">
+                          {lang === 'en' ? 'Requirements (Arabic)' : 'المتطلبات (بالعربية)'}
+                        </Label>
+                        <Textarea
+                          id="ej-req-ar"
+                          dir="rtl"
+                          maxLength={1800}
+                          value={form.requirementsAr ?? ''}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, requirementsAr: e.target.value }))
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-benefits-ar">
+                          {lang === 'en' ? 'Benefits (Arabic)' : 'المزايا (بالعربية)'}
+                        </Label>
+                        <Textarea
+                          id="ej-benefits-ar"
+                          dir="rtl"
+                          maxLength={1000}
+                          value={form.benefitsAr ?? ''}
+                          onChange={(e) => setForm((p) => ({ ...p, benefitsAr: e.target.value }))}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ej-screen-ar">
+                          {lang === 'en'
+                            ? 'Screening Question (Arabic)'
+                            : 'سؤال الفرز (بالعربية)'}
+                        </Label>
+                        <Textarea
+                          id="ej-screen-ar"
+                          dir="rtl"
+                          maxLength={300}
+                          value={form.screeningQuestionAr ?? ''}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, screeningQuestionAr: e.target.value }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
                 <div className="flex flex-wrap items-center gap-6 rounded-lg border border-border bg-secondary/40 p-3.5">
                   <Checkbox
                     id="ej-acc"
@@ -1188,17 +1437,18 @@ export function EmployerJobManager({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {myJobs.map((job) => (
+                    {myJobs.map((job) => {
+                      const localizedRow = resolveLocalizedJob(
+                        job,
+                        lang,
+                        translationsByJobId[job.id],
+                        dropdowns.cities
+                      );
+                      return (
                       <TableRow key={job.id}>
-                        <TableCell className="font-medium">{job.title}</TableCell>
+                        <TableCell className="font-medium">{localizedRow.title}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {getDropdownOptionLabel(
-                            dropdowns.cities,
-                            job.siteLocation,
-                            lang,
-                            getEgyptCityLabel(job.siteLocation, lang)
-                          )}
-                          , {lang === 'en' ? 'Egypt' : 'مصر'}
+                          {localizedRow.location}
                         </TableCell>
                         <TableCell className="font-mono text-xs tabular-nums">
                           {job.includeMonthlyPackage === false ? (
@@ -1299,7 +1549,8 @@ export function EmployerJobManager({
                           </div>
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               )}

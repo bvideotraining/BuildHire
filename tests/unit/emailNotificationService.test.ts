@@ -226,3 +226,56 @@ test('dispatchAutomatedCandidateEmail handles missing email, invalid email, sand
   assert.equal(delivered.providerMessageId, 'wh_msg_999');
   assert.ok(calledWithSubject.includes('MEP Manager'));
 });
+
+test('resolveFromAddress avoids unverified buildhire.local for Resend and SMTP', async () => {
+  const { resolveFromAddress } = await import('../../server/emailNotificationService.ts');
+
+  const resendDefault = resolveFromAddress('BuildHire Test', {}, 'RESEND');
+  assert.equal(resendDefault, 'BuildHire Test via BuildHire <onboarding@resend.dev>');
+
+  const resendLocalOverride = resolveFromAddress(
+    'BuildHire Test',
+    { EMAIL_FROM: 'notifications@buildhire.local' },
+    'RESEND'
+  );
+  assert.equal(resendLocalOverride, 'BuildHire Test via BuildHire <onboarding@resend.dev>');
+
+  const resendVerified = resolveFromAddress(
+    'BuildHire Test',
+    { EMAIL_FROM: 'recruitment@verified-domain.com' },
+    'RESEND'
+  );
+  assert.equal(resendVerified, 'BuildHire Test via BuildHire <recruitment@verified-domain.com>');
+
+  const smtpFallback = resolveFromAddress(
+    'BuildHire Test',
+    { SMTP_USER: 'hr.mecgegypt@gmail.com' },
+    'SMTP'
+  );
+  assert.equal(smtpFallback, 'BuildHire Test via BuildHire <hr.mecgegypt@gmail.com>');
+
+  let capturedFrom = '';
+  const resendSent = await dispatchAutomatedCandidateEmail(
+    {
+      eventType: 'JOB_INVITATION',
+      senderUid: 'admin-1',
+      senderName: 'Admin',
+      companyName: 'BuildHire Construction Group (Test)',
+      candidateUid: 'cand-1',
+      candidateName: 'Sample Candidate',
+      recipientEmail: 'hr.mecgegypt@gmail.com',
+      jobId: 'test-job',
+      jobTitle: 'Senior MEP Engineer',
+    },
+    {
+      env: { RESEND_API_KEY: 're_test_key' },
+      resendTransport: async (args) => {
+        capturedFrom = args.from;
+        return { messageId: 'resend_msg_123' };
+      },
+    }
+  );
+  assert.equal(resendSent.deliveryStatus, 'DELIVERED');
+  assert.equal(resendSent.provider, 'RESEND');
+  assert.match(capturedFrom, /<onboarding@resend\.dev>$/);
+});

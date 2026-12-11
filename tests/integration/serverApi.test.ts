@@ -96,6 +96,32 @@ describe('Express Backend API Integration Tests', () => {
       body: JSON.stringify({ fileName: 'cv.pdf', fileBase64: 'JVBERi0xLjQK' }),
     });
     assert.equal(forgedBankRes.status, 401, 'Expected 401 for invalid token on /api/resume-bank/extract');
+
+    const secretRoutes: Array<{ method: string; path: string; body?: string }> = [
+      { method: 'GET', path: '/api/admin/secrets' },
+      { method: 'POST', path: '/api/admin/secrets/hydrate', body: '{}' },
+      { method: 'POST', path: '/api/admin/secrets/reset', body: '{}' },
+      { method: 'PUT', path: '/api/admin/secrets', body: JSON.stringify({ key: 'SMTP_PORT', value: '587' }) },
+      { method: 'DELETE', path: '/api/admin/secrets/SMTP_PORT' },
+    ];
+    for (const route of secretRoutes) {
+      const unauthRes = await fetch(`${baseUrl}${route.path}`, {
+        method: route.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: route.body,
+      });
+      assert.equal(unauthRes.status, 401, `Expected 401 on unauthenticated ${route.method} ${route.path}`);
+
+      const invalidRes = await fetch(`${baseUrl}${route.path}`, {
+        method: route.method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer invalid-token-value',
+        },
+        body: route.body,
+      });
+      assert.equal(invalidRes.status, 401, `Expected 401 on invalid token ${route.method} ${route.path}`);
+    }
   });
 
   it('validates LinkedIn OAuth callback query parameters and returns 404 JSON on unknown /api routes', async () => {
@@ -108,5 +134,39 @@ describe('Express Backend API Integration Tests', () => {
     assert.equal(missingApi.status, 404);
     const body = (await missingApi.json()) as { error: string };
     assert.equal(body.error, 'API endpoint not found.');
+  });
+
+  it('validates POST /api/jobs/translate payloads and skips AI calls for blank fields', async () => {
+    const badLang = await fetch(`${baseUrl}/api/jobs/translate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLang: 'fr', jobs: [{ id: 'j1', title: 'Engineer' }] }),
+    });
+    assert.equal(badLang.status, 400);
+
+    const emptyJobs = await fetch(`${baseUrl}/api/jobs/translate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLang: 'ar', jobs: [] }),
+    });
+    assert.equal(emptyJobs.status, 400);
+
+    const blankPayload = await fetch(`${baseUrl}/api/jobs/translate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetLang: 'ar',
+        jobs: [{ id: 'blank-1', title: '   ', companyName: '' }],
+      }),
+    });
+    assert.equal(blankPayload.status, 200);
+    const blankJson = (await blankPayload.json()) as {
+      translations: Record<string, unknown>;
+      cachedCount: number;
+      translatedCount: number;
+    };
+    assert.deepEqual(blankJson.translations['blank-1'], {});
+    assert.equal(blankJson.cachedCount, 1);
+    assert.equal(blankJson.translatedCount, 0);
   });
 });

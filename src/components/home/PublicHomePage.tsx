@@ -50,6 +50,8 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { getCachedJobTranslation, resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import { CmsBlocksRenderer, SocialShareBar } from '../cms/CmsPublicRenderer';
 import { QuickApplyDrawer } from '../phase5/QuickApplyDrawer';
 import { ShareJobDialog } from '../phase5/ShareJobDialog';
@@ -60,6 +62,8 @@ import { Checkbox, Input, Label, Select } from '../ui/form-controls';
 
 interface PublicHomePageProps {
   lang: Lang;
+  requestedDiscoveryTab?: 'specialty' | 'level' | 'city';
+  discoverySyncNonce?: number;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: (mode?: 'login' | 'register') => void;
   onOpenJobWorkspace: (jobId?: string) => void;
@@ -142,6 +146,8 @@ function getTrackGroupLabel(spec: string, lang: Lang): string {
 
 export function PublicHomePage({
   lang,
+  requestedDiscoveryTab,
+  discoverySyncNonce,
   onPushToast,
   onJumpToAuth,
   onOpenJobWorkspace,
@@ -188,7 +194,15 @@ export function PublicHomePage({
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [sharingJob, setSharingJob] = useState<JobDoc | null>(null);
   const [quickApplyJob, setQuickApplyJob] = useState<JobDoc | null>(null);
-  const [discoveryTab, setDiscoveryTab] = useState<'specialty' | 'level' | 'city'>('specialty');
+  const [discoveryTab, setDiscoveryTab] = useState<'specialty' | 'level' | 'city'>(
+    requestedDiscoveryTab ?? 'specialty'
+  );
+
+  useEffect(() => {
+    if (requestedDiscoveryTab) {
+      setDiscoveryTab(requestedDiscoveryTab);
+    }
+  }, [requestedDiscoveryTab, discoverySyncNonce]);
 
   const loadJobs = useCallback(async () => {
     setLoading(true);
@@ -245,6 +259,12 @@ export function PublicHomePage({
         return;
       }
       const alreadySaved = savedJobIds.has(job.id);
+      const localizedTitle = resolveLocalizedJob(
+        job,
+        lang,
+        getCachedJobTranslation(job, lang),
+        dropdowns.cities
+      ).title;
       try {
         if (alreadySaved) {
           await removeSavedJobBookmark(user.uid, job.id);
@@ -256,7 +276,7 @@ export function PublicHomePage({
           onPushToast({
             tone: 'info',
             title: lang === 'en' ? 'Removed from Saved Jobs' : 'تمت الإزالة من المحفوظات',
-            message: job.title,
+            message: localizedTitle,
           });
         } else {
           await saveJobBookmark(user.uid, job);
@@ -264,7 +284,7 @@ export function PublicHomePage({
           onPushToast({
             tone: 'success',
             title: lang === 'en' ? 'Saved to Career Hub' : 'تم الحفظ في مركزي الوظيفي',
-            message: job.title,
+            message: localizedTitle,
           });
         }
       } catch (err) {
@@ -275,7 +295,7 @@ export function PublicHomePage({
         });
       }
     },
-    [user, userDoc, savedJobIds, lang, onPushToast]
+    [user, userDoc, savedJobIds, lang, onPushToast, dropdowns.cities]
   );
 
   const publishedJobs = useMemo(
@@ -366,9 +386,19 @@ export function PublicHomePage({
           'en',
           job.siteLocation
         );
+        const localizedJob = resolveLocalizedJob(
+          job,
+          lang,
+          getCachedJobTranslation(job, lang),
+          dropdowns.cities
+        );
         const haystack = [
           job.title,
+          job.titleAr ?? '',
+          localizedJob.title,
           job.companyName,
+          job.companyNameAr ?? '',
+          localizedJob.companyName,
           job.siteLocation,
           cityEn,
           cityAr,
@@ -409,6 +439,7 @@ export function PublicHomePage({
     sortBy,
     categoryBySlug,
     dropdowns.cities,
+    lang,
   ]);
 
   useEffect(() => {
@@ -430,6 +461,16 @@ export function PublicHomePage({
       null
     );
   }, [filteredJobs, paginatedJobs, publishedJobs, selectedJobId]);
+
+  const visibleJobsForTranslation = useMemo(() => {
+    const map = new Map<string, JobDoc>();
+    for (const j of latestJobs) map.set(j.id, j);
+    for (const j of paginatedJobs) map.set(j.id, j);
+    if (selectedJob) map.set(selectedJob.id, selectedJob);
+    return Array.from(map.values());
+  }, [latestJobs, paginatedJobs, selectedJob]);
+
+  const { translationsByJobId } = useJobTranslations(visibleJobsForTranslation, lang);
 
   const scrollToBrowse = () => {
     const el = document.getElementById('home-browse-jobs');
@@ -719,7 +760,7 @@ export function PublicHomePage({
         </section>
 
         {/* 2. Latest Jobs Section */}
-        <section id="home-latest-jobs" className="space-y-6">
+        <section id="home-latest-jobs" className="scroll-mt-24 space-y-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-primary">
@@ -762,7 +803,9 @@ export function PublicHomePage({
                   lang,
                   getEgyptCityLabel(job.siteLocation, lang)
                 );
-                const details = deriveJobStructuredDetails(job, lang, cityLabel);
+                const cached = translationsByJobId[job.id];
+                const localized = resolveLocalizedJob(job, lang, cached, dropdowns.cities);
+                const details = deriveJobStructuredDetails(job, lang, cityLabel, cached);
                 return (
                   <Card key={job.id} className="flex flex-col justify-between transition-colors hover:border-primary/50">
                     <CardHeader className="space-y-2 pb-3">
@@ -793,9 +836,9 @@ export function PublicHomePage({
                       </div>
 
                       <div>
-                        <CardTitle className="text-base leading-snug">{job.title}</CardTitle>
+                        <CardTitle className="text-base leading-snug">{localized.title}</CardTitle>
                         <CardDescription className="mt-1 font-medium text-foreground">
-                          {job.companyName}
+                          {localized.companyName}
                         </CardDescription>
                       </div>
                     </CardHeader>
@@ -913,8 +956,8 @@ export function PublicHomePage({
                             onClick={() => setSharingJob(job)}
                             aria-label={
                               lang === 'en'
-                                ? `Share ${job.title} on social media`
-                                : `مشاركة ${job.title}`
+                                ? `Share ${localized.title} on social media`
+                                : `مشاركة ${localized.title}`
                             }
                             title={
                               lang === 'en'
@@ -946,7 +989,7 @@ export function PublicHomePage({
         </section>
 
         {/* 3. Unified Tabbed Discovery Explorer (By Specialty | By Level | By City) */}
-        <section id="home-discovery" className="space-y-6">
+        <section id="home-discovery" className="scroll-mt-24 space-y-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-primary">
@@ -1138,7 +1181,7 @@ export function PublicHomePage({
         </section>
 
         {/* 5. Browse Jobs Section (Interactive Filtered Directory + Quick Preview & Auth Handoff) */}
-        <section id="home-browse-jobs" className="space-y-6">
+        <section id="home-browse-jobs" className="scroll-mt-24 space-y-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-primary">
@@ -1339,7 +1382,9 @@ export function PublicHomePage({
                       lang,
                       getEgyptCityLabel(job.siteLocation, lang)
                     );
-                    const details = deriveJobStructuredDetails(job, lang, cityLabel);
+                    const cached = translationsByJobId[job.id];
+                    const localized = resolveLocalizedJob(job, lang, cached, dropdowns.cities);
+                    const details = deriveJobStructuredDetails(job, lang, cityLabel, cached);
                     return (
                       <div
                         key={job.id}
@@ -1362,7 +1407,7 @@ export function PublicHomePage({
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="font-display text-base font-semibold text-foreground">
-                                {job.title}
+                                {localized.title}
                               </h3>
                               {job.isUrgent && (
                                 <StatusMarker tone="urgent">
@@ -1377,7 +1422,7 @@ export function PublicHomePage({
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                              <span className="font-medium text-foreground">{job.companyName}</span>
+                              <span className="font-medium text-foreground">{localized.companyName}</span>
                               <span aria-hidden="true">·</span>
                               <span className="inline-flex items-center gap-1">
                                 <MapPin className="h-3 w-3" aria-hidden="true" />
@@ -1428,8 +1473,8 @@ export function PublicHomePage({
                               }
                               aria-label={
                                 lang === 'en'
-                                  ? `Share ${job.title} on social media`
-                                  : `مشاركة ${job.title}`
+                                  ? `Share ${localized.title} on social media`
+                                  : `مشاركة ${localized.title}`
                               }
                               className="rounded-md border border-border bg-card p-1.5 text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
                             >
@@ -1582,10 +1627,18 @@ export function PublicHomePage({
                     lang,
                     getEgyptCityLabel(selectedJob.siteLocation, lang)
                   );
+                  const selectedCached = translationsByJobId[selectedJob.id];
+                  const selectedLocalized = resolveLocalizedJob(
+                    selectedJob,
+                    lang,
+                    selectedCached,
+                    dropdowns.cities
+                  );
                   const selectedDetails = deriveJobStructuredDetails(
                     selectedJob,
                     lang,
-                    selectedCityLabel
+                    selectedCityLabel,
+                    selectedCached
                   );
                   return (
                 <Card>
@@ -1632,11 +1685,11 @@ export function PublicHomePage({
                     </div>
 
                     <div>
-                      <CardTitle className="text-xl">{selectedJob.title}</CardTitle>
+                      <CardTitle className="text-xl">{selectedLocalized.title}</CardTitle>
                       <CardDescription className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                         <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span className="font-medium text-foreground">
-                          {selectedJob.companyName}
+                          {selectedLocalized.companyName}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>

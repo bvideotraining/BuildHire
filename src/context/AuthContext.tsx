@@ -26,6 +26,7 @@ import {
   type SpecializationTrack,
   type UserPublicDoc,
 } from '../lib/firebase';
+import { hydrateAdminSecrets } from '../lib/secretsClient';
 
 export { auth, googleProvider };
 
@@ -565,11 +566,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const hydratedSecretsAdminUidRef = useRef<string | null>(null);
+
   const isAdmin = Boolean(
     user?.emailVerified &&
       (user.email === ADMIN_BOOTSTRAP_EMAIL ||
         (userDoc?.primaryRole === 'ADMIN' && userDoc?.accountStatus !== 'SUSPENDED'))
   );
+
+  useEffect(() => {
+    if (!isAdmin || !user?.uid || !user.emailVerified) {
+      hydratedSecretsAdminUidRef.current = null;
+      return;
+    }
+    if (hydratedSecretsAdminUidRef.current === user.uid) return;
+    hydratedSecretsAdminUidRef.current = user.uid;
+    void hydrateAdminSecrets().catch(() => {
+      // Allow manual sync in Settings > Secrets if initial hydration fails
+    });
+  }, [isAdmin, user?.uid, user?.emailVerified]);
 
   const effectiveRole: PrimaryRole | null = isAdmin
     ? 'ADMIN'

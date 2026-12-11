@@ -11,6 +11,8 @@ import {
   extractYouTubeVideoId,
   getYouTubeEmbedUrl,
   mergeMenuItemsWithShowInMenuPages,
+  normalizeNavigationTarget,
+  resolveMenuNavigationAction,
   sanitizeHexColor,
   sanitizeSafeUrl,
   slugifyCmsSlug,
@@ -193,5 +195,90 @@ describe('CMS Website Builder & Customizer Helpers', () => {
     const menusWithoutCareerHub = DEFAULT_MENU_ITEMS.filter((item) => item.id !== 'menu-career-hub');
     const injected = mergeMenuItemsWithShowInMenuPages(menusWithoutCareerHub, DEFAULT_CMS_PAGES);
     assert.ok(injected.some((item) => item.id === 'menu-career-hub' && item.targetValue === 'career-hub'));
+  });
+
+  it('normalizes and resolves main menu and footer navigation targets accurately', () => {
+    assert.equal(normalizeNavigationTarget(' #phase5 '), 'phase5');
+    assert.equal(normalizeNavigationTarget('/egypt-contractors'), 'egypt-contractors');
+
+    const guestAuth = {
+      isSignedIn: false,
+      isAdmin: false,
+      effectiveRole: null,
+      canSeeAdminOrEmployerMenu: false,
+      canSeeSeekerCareerHub: false,
+    };
+    const adminAuth = {
+      isSignedIn: true,
+      isAdmin: true,
+      effectiveRole: 'ADMIN',
+      canSeeAdminOrEmployerMenu: true,
+      canSeeSeekerCareerHub: true,
+    };
+
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'PHASE', targetValue: ' #Home ' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'PHASE', phase: 'home' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'PHASE', targetValue: 'phase9' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'NONE' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'PHASE', targetValue: 'phase9' },
+        DEFAULT_CMS_PAGES,
+        adminAuth
+      ),
+      { type: 'PHASE', phase: 'phase9' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'CMS_PAGE', targetValue: '/egypt-contractors' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'CMS_PAGE', slug: 'egypt-contractors' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'BLOG', targetValue: 'blog' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'BLOG' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'EXTERNAL_URL', targetValue: 'https://buildhire.app/docs' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'EXTERNAL_URL', url: 'https://buildhire.app/docs' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'EXTERNAL_URL', targetValue: 'javascript:alert(1)' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'NONE' }
+    );
+    assert.deepEqual(
+      resolveMenuNavigationAction(
+        { targetType: 'PHASE', targetValue: 'egypt-contractors' },
+        DEFAULT_CMS_PAGES,
+        guestAuth
+      ),
+      { type: 'CMS_PAGE', slug: 'egypt-contractors' }
+    );
   });
 });

@@ -54,6 +54,20 @@ import {
   normalizeDetectedCvLanguage,
   sanitizeExtractedPrefillPayload,
 } from './src/lib/resumeBankWorkflow.ts';
+import {
+  buildAdminSecretSummaries,
+  clearAllRuntimeAdminSecrets,
+  deleteRuntimeAdminSecret,
+  hydrateAdminSecretsFromFirestore,
+  isSecretsStoreHydrated,
+  upsertRuntimeAdminSecret,
+} from './server/adminSecretsStore.ts';
+import {
+  FUTURE_SECRET_SUGGESTIONS,
+  normalizeSecretCategory,
+  validateSecretKeyName,
+  validateSecretValue,
+} from './src/lib/adminSecretsCatalog.ts';
 
 interface FirebaseAppletConfig {
   apiKey: string;
@@ -643,6 +657,59 @@ const linkedinImportSessions = new Map<
   { uid: string; data: MappedLinkedInBuilderData; expiresAt: number }
 >();
 
+const JOB_TRANSLATION_CACHE_MAX = 500;
+const JOB_TRANSLATION_RATE_WINDOW_MS = 60 * 1000;
+const JOB_TRANSLATION_RATE_MAX = 40;
+
+type JobTranslatableFieldKey =
+  | 'title'
+  | 'companyName'
+  | 'description'
+  | 'requirements'
+  | 'benefits'
+  | 'noticePeriod'
+  | 'screeningQuestion';
+
+const jobTranslationCache = new Map<
+  string,
+  Partial<Record<JobTranslatableFieldKey, string>>
+>();
+
+const jobTranslationRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkJobTranslationRateLimit(ipKey: string): boolean {
+  const now = Date.now();
+  if (jobTranslationRateMap.size > 1000) {
+    for (const [key, entry] of jobTranslationRateMap.entries()) {
+      if (entry.resetAt <= now) jobTranslationRateMap.delete(key);
+    }
+  }
+  const existing = jobTranslationRateMap.get(ipKey);
+  if (!existing || existing.resetAt <= now) {
+    jobTranslationRateMap.set(ipKey, {
+      count: 1,
+      resetAt: now + JOB_TRANSLATION_RATE_WINDOW_MS,
+    });
+    return true;
+  }
+  if (existing.count >= JOB_TRANSLATION_RATE_MAX) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
+}
+
+function cacheJobTranslation(
+  hash: string,
+  value: Partial<Record<JobTranslatableFieldKey, string>>
+): void {
+  if (jobTranslationCache.size >= JOB_TRANSLATION_CACHE_MAX) {
+    const oldestKey = jobTranslationCache.keys().next().value;
+    if (oldestKey) jobTranslationCache.delete(oldestKey);
+  }
+  jobTranslationCache.set(hash, value);
+}
+
 function pruneExpiredLinkedInStores(): void {
   const now = Date.now();
   for (const [key, value] of linkedinAuthStates.entries()) {
@@ -873,6 +940,32 @@ async function requireVerifiedEmployerOrAdmin(
   });
 }
 
+async function requireVerifiedAdmin(
+  req: VerifiedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  await requireVerifiedEmployerOrAdmin(req, res, () => {
+    if (!req.verifiedIsAdmin) {
+      res.status(403).json({
+        error: 'Only verified Platform Admins can manage server secrets.',
+      });
+      return;
+    }
+    next();
+  });
+}
+
+function getSecretsFirestoreContext(req: VerifiedRequest) {
+  return {
+    cfg: {
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+    },
+    idToken: req.verifiedIdToken || '',
+  };
+}
+
 export async function createBuildHireApp(options?: {
   includeStaticOrVite?: boolean;
 }): Promise<express.Express> {
@@ -914,9 +1007,196 @@ export async function createBuildHireApp(options?: {
       firebaseProjectId: firebaseConfig.projectId,
       hasFirebaseApiKey: Boolean(firebaseConfig.apiKey),
       emailNotificationProvider: getEmailProviderStatus(),
+      secretsHydrated: isSecretsStoreHydrated(),
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.get(
+    '/api/admin/secrets',
+    requireVerifiedAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      let hydrationWarning: string | undefined;
+      if (!isSecretsStoreHydrated() && req.verifiedIdToken) {
+        try {
+          await hydrateAdminSecretsFromFirestore(getSecretsFirestoreContext(req));
+        } catch (err) {
+          hydrationWarning =
+            err instanceof Error
+              ? err.message
+              : 'Unable to sync persisted overrides from Firestore yet.';
+        }
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        hydrated: isSecretsStoreHydrated(),
+        hydrationWarning,
+        secrets: buildAdminSecretSummaries(process.env),
+        suggestions: FUTURE_SECRET_SUGGESTIONS,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/secrets/hydrate',
+    requireVerifiedAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      try {
+        const result = await hydrateAdminSecretsFromFirestore({
+          ...getSecretsFirestoreContext(req),
+          force: Boolean((req.body as { force?: unknown } | undefined)?.force),
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          ...result,
+          hydrated: isSecretsStoreHydrated(),
+          secrets: buildAdminSecretSummaries(process.env),
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to hydrate server secrets from Firestore.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/secrets',
+    requireVerifiedAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      const body = (req.body || {}) as {
+        key?: unknown;
+        value?: unknown;
+        category?: unknown;
+        description?: unknown;
+        isSensitive?: unknown;
+        actorName?: unknown;
+      };
+
+      const rawKey = typeof body.key === 'string' ? body.key : '';
+      const rawValue = typeof body.value === 'string' ? body.value : '';
+
+      const keyCheck = validateSecretKeyName(rawKey);
+      if (!keyCheck.valid) {
+        res.status(400).json({ error: keyCheck.error || 'Invalid secret key name.' });
+        return;
+      }
+
+      const valCheck = validateSecretValue(keyCheck.normalizedKey, rawValue);
+      if (!valCheck.valid) {
+        res.status(400).json({ error: valCheck.error || 'Invalid secret value.' });
+        return;
+      }
+
+      const actorUid = req.verifiedUid || '';
+      if (!actorUid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const actorName =
+        typeof body.actorName === 'string' && body.actorName.trim()
+          ? body.actorName.trim().slice(0, 120)
+          : req.verifiedEmail || 'Platform Admin';
+
+      try {
+        const secret = await upsertRuntimeAdminSecret({
+          rawKey: keyCheck.normalizedKey,
+          rawValue: valCheck.cleanValue,
+          category: normalizeSecretCategory(body.category, keyCheck.normalizedKey),
+          description:
+            typeof body.description === 'string' ? body.description.trim().slice(0, 300) : '',
+          isSensitive: typeof body.isSensitive === 'boolean' ? body.isSensitive : undefined,
+          actorUid,
+          actorName,
+          firestore: getSecretsFirestoreContext(req),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          secret,
+          secrets: buildAdminSecretSummaries(process.env),
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to save secret to Firestore and apply on server.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/secrets/:key',
+    requireVerifiedAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      const keyCheck = validateSecretKeyName(String(req.params.key || ''));
+      if (!keyCheck.valid) {
+        res.status(400).json({ error: keyCheck.error || 'Invalid secret key name.' });
+        return;
+      }
+
+      try {
+        const result = await deleteRuntimeAdminSecret({
+          rawKey: keyCheck.normalizedKey,
+          firestore: getSecretsFirestoreContext(req),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          ...result,
+          secrets: buildAdminSecretSummaries(process.env),
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to clear secret override from server and Firestore.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/secrets/reset',
+    requireVerifiedAdmin,
+    async (req: VerifiedRequest, res: Response) => {
+      try {
+        const result = await clearAllRuntimeAdminSecrets({
+          firestore: getSecretsFirestoreContext(req),
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          ...result,
+          secrets: buildAdminSecretSummaries(process.env),
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to reset server secrets and Firestore overrides.',
+        });
+      }
+    }
+  );
 
   app.get(
     '/api/auth/linkedin/url',
@@ -1283,6 +1563,14 @@ export async function createBuildHireApp(options?: {
       if (!req.verifiedIsAdmin) {
         res.status(403).json({ error: 'Admin privileges required to send configuration test emails.' });
         return;
+      }
+
+      if (!isSecretsStoreHydrated() && req.verifiedIdToken) {
+        try {
+          await hydrateAdminSecretsFromFirestore(getSecretsFirestoreContext(req));
+        } catch {
+          // Non-fatal: proceed using current process.env
+        }
       }
 
       const body = req.body as {
@@ -2689,6 +2977,209 @@ export async function createBuildHireApp(options?: {
       }
     }
   );
+
+  app.post('/api/jobs/translate', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      targetLang?: unknown;
+      jobs?: unknown;
+    };
+
+    const targetLang = body.targetLang === 'ar' ? 'ar' : body.targetLang === 'en' ? 'en' : null;
+    if (!targetLang) {
+      res.status(400).json({ error: 'targetLang must be "ar" or "en".' });
+      return;
+    }
+
+    if (!Array.isArray(body.jobs) || body.jobs.length === 0 || body.jobs.length > 10) {
+      res.status(400).json({ error: 'jobs must be an array containing 1 to 10 items.' });
+      return;
+    }
+
+    interface NormalizedJobInput {
+      id: string;
+      hash: string;
+      fields: Record<JobTranslatableFieldKey, string>;
+    }
+
+    const normalizedJobs: NormalizedJobInput[] = [];
+    for (const rawItem of body.jobs) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        res.status(400).json({ error: 'Each job entry must be an object with an id.' });
+        return;
+      }
+      const item = rawItem as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? item.id.trim().slice(0, 128) : '';
+      if (!id) {
+        res.status(400).json({ error: 'Each job entry must include a non-empty string id.' });
+        return;
+      }
+
+      const fields: Record<JobTranslatableFieldKey, string> = {
+        title: typeof item.title === 'string' ? item.title.trim().slice(0, 180) : '',
+        companyName:
+          typeof item.companyName === 'string' ? item.companyName.trim().slice(0, 140) : '',
+        description:
+          typeof item.description === 'string' ? item.description.trim().slice(0, 2000) : '',
+        requirements:
+          typeof item.requirements === 'string' ? item.requirements.trim().slice(0, 1500) : '',
+        benefits: typeof item.benefits === 'string' ? item.benefits.trim().slice(0, 800) : '',
+        noticePeriod:
+          typeof item.noticePeriod === 'string' ? item.noticePeriod.trim().slice(0, 80) : '',
+        screeningQuestion:
+          typeof item.screeningQuestion === 'string'
+            ? item.screeningQuestion.trim().slice(0, 240)
+            : '',
+      };
+
+      const hash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ targetLang, ...fields }))
+        .digest('hex');
+
+      normalizedJobs.push({ id, hash, fields });
+    }
+
+    const translations: Record<string, Partial<Record<JobTranslatableFieldKey, string>>> = {};
+    const uncachedJobs: NormalizedJobInput[] = [];
+    let cachedCount = 0;
+
+    for (const item of normalizedJobs) {
+      const hasContent = Object.values(item.fields).some((v) => v.length > 0);
+      if (!hasContent) {
+        translations[item.id] = {};
+        cachedCount += 1;
+        continue;
+      }
+
+      const cached = jobTranslationCache.get(item.hash);
+      if (cached) {
+        translations[item.id] = cached;
+        cachedCount += 1;
+      } else {
+        uncachedJobs.push(item);
+      }
+    }
+
+    if (uncachedJobs.length === 0) {
+      res.json({
+        translations,
+        model: 'gemini-4-hydrogen',
+        cachedCount,
+        translatedCount: 0,
+      });
+      return;
+    }
+
+    const clientIp =
+      (req.headers['x-forwarded-for']?.toString().split(',')[0] || req.ip || 'unknown').trim();
+    if (!checkJobTranslationRateLimit(clientIp)) {
+      res.status(429).json({
+        error: 'Too many job translation requests. Please wait a moment and try again.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server for job translation.',
+      });
+      return;
+    }
+
+    const targetLanguageName = targetLang === 'ar' ? 'Arabic' : 'English';
+    const systemInstruction =
+      targetLang === 'ar'
+        ? 'You are a professional bilingual recruitment translator for BuildHire (Egypt construction, engineering, procurement, HR, accounting, and site-office jobs). Translate each non-empty field of every job posting into natural, clear, professional Modern Standard Arabic suitable for job seekers in Egypt. Keep empty input fields as empty strings "". Preserve emojis and bullet markers (like ✅, 🔹, •), numbers, and well-known technical/brand acronyms (MECG, ERP, MEP, BIM, AutoCAD, Revit, Primavera P6, OSHA, NEBOSH, PMP, CIPS, CMA, RFQ, BOQ, QA/QC, ISO, L.E.). For companyName, translate the company descriptive title into Arabic while preserving acronyms in parentheses (e.g., "Middle East Contracting Group (MECG)" -> "مجموعة الشرق الأوسط للمقاولات (MECG)"). Return ONLY valid JSON matching the schema.'
+        : 'You are a professional bilingual recruitment translator for BuildHire (Egypt construction, engineering, procurement, HR, accounting, and site-office jobs). Translate each non-empty field of every job posting into clear, professional English. Keep empty input fields as empty strings "". Preserve emojis, numbers, and technical acronyms. Return ONLY valid JSON matching the schema.';
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Translate the following job posting fields into ${targetLanguageName} for each item:\n\n${JSON.stringify(
+          uncachedJobs.map((j) => ({
+            id: j.id,
+            ...j.fields,
+          }))
+        )}`,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              translations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    companyName: { type: Type.STRING },
+                    description: { type: Type.STRING },
+                    requirements: { type: Type.STRING },
+                    benefits: { type: Type.STRING },
+                    noticePeriod: { type: Type.STRING },
+                    screeningQuestion: { type: Type.STRING },
+                  },
+                  required: ['id'],
+                },
+              },
+            },
+            required: ['translations'],
+          },
+        },
+      });
+
+      const parsed = parseJsonFromModelText((response.text ?? '{}').trim()) as {
+        translations?: Array<Record<string, unknown>>;
+      };
+      const items = Array.isArray(parsed.translations) ? parsed.translations : [];
+      const translatedById = new Map<string, Partial<Record<JobTranslatableFieldKey, string>>>();
+
+      for (const entry of items) {
+        const entryId = typeof entry.id === 'string' ? entry.id.trim() : '';
+        if (!entryId) continue;
+        const cleanEntry: Partial<Record<JobTranslatableFieldKey, string>> = {};
+        const keys: JobTranslatableFieldKey[] = [
+          'title',
+          'companyName',
+          'description',
+          'requirements',
+          'benefits',
+          'noticePeriod',
+          'screeningQuestion',
+        ];
+        for (const key of keys) {
+          const val = entry[key];
+          if (typeof val === 'string' && val.trim()) {
+            cleanEntry[key] = val.trim();
+          }
+        }
+        translatedById.set(entryId, cleanEntry);
+      }
+
+      let translatedCount = 0;
+      for (const jobItem of uncachedJobs) {
+        const entry = translatedById.get(jobItem.id) ?? {};
+        translations[jobItem.id] = entry;
+        if (Object.keys(entry).length > 0) {
+          cacheJobTranslation(jobItem.hash, entry);
+          translatedCount += 1;
+        }
+      }
+
+      res.json({
+        translations,
+        model: 'gemini-4-hydrogen',
+        cachedCount,
+        translatedCount,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Job translation failed.';
+      res.status(502).json({ error: message });
+    }
+  });
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });

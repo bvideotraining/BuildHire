@@ -34,7 +34,9 @@ import type { CmsPageKind } from '../../lib/cmsWebsite';
 import type { DropdownListKey } from '../../lib/dropdownCatalog';
 import type { JobDoc, JobStatus } from '../../lib/jobsFirestore';
 import {
+  bulkDeleteJobsAdmin,
   bulkDeleteUsers,
+  bulkPauseJobsAdmin,
   bulkSuspendUsers,
   bulkToggleUsersVerified,
   deleteAdminSeekerProfiles,
@@ -57,6 +59,11 @@ import {
   type AuditSeverity,
   type UserAccountStatus,
 } from '../../lib/adminFirestore';
+import {
+  getJobSelectionSummary,
+  toggleJobSelectionId,
+  toggleSelectAllJobIds,
+} from '../../lib/jobModeration';
 import {
   stagePendingRoleChange,
   type PendingRoleChange,
@@ -81,10 +88,12 @@ import {
 } from '../ui/feedback-data';
 import { Checkbox, Input, Select } from '../ui/form-controls';
 import { AdminCmsManager } from './AdminCmsManager';
+import { AdminDangerResetSection } from './AdminDangerResetSection';
 import { AdminDropdownsEditor } from './AdminDropdownsEditor';
 import { AdminEmailSetupPanel } from './AdminEmailSetupPanel';
 import { AdminSeekerProfilesSection } from './AdminSeekerProfilesSection';
 import { AdminUserDetailsDialog } from './AdminUserDetailsDialog';
+import { canAccessDangerousAdminSection } from '../../lib/adminDangerReset';
 import { SettingsCenter, type SettingsTab } from '../settings/SettingsCenter';
 
 export type AdminTab =
@@ -96,11 +105,13 @@ export type AdminTab =
   | 'cms'
   | 'dropdowns'
   | 'email'
-  | 'settings';
+  | 'settings'
+  | 'dangerous';
 
 interface AdminDashboardProps {
   lang: Lang;
   initialTab?: AdminTab;
+  tabSyncNonce?: number;
   initialDropdownKey?: DropdownListKey;
   initialSettingsTab?: SettingsTab;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -113,25 +124,40 @@ type UserStatusFilter = 'ALL' | 'ACTIVE' | 'SUSPENDED' | 'PENDING';
 export function AdminDashboard({
   lang,
   initialTab,
+  tabSyncNonce,
   initialDropdownKey,
   initialSettingsTab,
   onPushToast,
   onJumpToAuth,
   onOpenLiveSlug,
 }: AdminDashboardProps) {
-  const { user, userDoc, isAdmin, loading: authLoading } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab ?? 'users');
+  const { user, userDoc, effectiveRole, isAdmin, loading: authLoading } = useAuth();
+  const canAccessDangerSection = canAccessDangerousAdminSection({ isAdmin, effectiveRole });
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    initialTab === 'dangerous' && !canAccessDangerSection ? 'users' : (initialTab ?? 'users')
+  );
   useEffect(() => {
     if (initialTab) {
-      setActiveTab(initialTab);
+      if (initialTab === 'dangerous' && !canAccessDangerSection) {
+        setActiveTab('users');
+      } else {
+        setActiveTab(initialTab);
+      }
     }
-  }, [initialTab]);
+  }, [initialTab, tabSyncNonce, canAccessDangerSection]);
+  useEffect(() => {
+    if (activeTab === 'dangerous' && !canAccessDangerSection) {
+      setActiveTab('users');
+    }
+  }, [activeTab, canAccessDangerSection]);
   const [snapshot, setSnapshot] = useState<AdminDashboardSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [selectedUserUids, setSelectedUserUids] = useState<string[]>([]);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [confirmBulkDeleteJobs, setConfirmBulkDeleteJobs] = useState(false);
   const [detailUserUid, setDetailUserUid] = useState<string | null>(null);
   const [detailInitialTab, setDetailInitialTab] = useState<'profile' | 'activity'>('profile');
   const [autoSyncUserRoles, setAutoSyncUserRoles] = useState<boolean>(() =>
@@ -211,12 +237,6 @@ export function AdminDashboard({
     window.addEventListener(AUTO_SYNC_ROLES_UPDATED_EVENT, handleSyncPrefEvent);
     return () => window.removeEventListener(AUTO_SYNC_ROLES_UPDATED_EVENT, handleSyncPrefEvent);
   }, []);
-
-  useEffect(() => {
-    if (initialTab) {
-      setActiveTab(initialTab);
-    }
-  }, [initialTab]);
 
   const handleSeedOperations = async () => {
     if (!actorUid) return;
@@ -625,6 +645,7 @@ export function AdminDashboard({
         actorUid,
         actorName,
       });
+      setSelectedJobIds((prev) => prev.filter((id) => id !== job.id));
       await loadSnapshot();
       onPushToast({
         tone: 'info',
@@ -636,6 +657,69 @@ export function AdminDashboard({
         tone: 'warning',
         title: lang === 'en' ? 'Delete failed' : 'فشل الحذف',
         message: err instanceof Error ? err.message : 'Unable to delete job.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBulkPauseJobs = async (targets: JobDoc[]) => {
+    const pausableTargets = targets.filter((j) => j.status !== 'PAUSED');
+    if (!actorUid || pausableTargets.length === 0) return;
+    setBusyKey('jobs-bulk-pause');
+    setConfirmBulkDeleteJobs(false);
+    try {
+      const count = await bulkPauseJobsAdmin({
+        targets: pausableTargets,
+        actorUid,
+        actorName,
+      });
+      await loadSnapshot();
+      setSelectedJobIds([]);
+      onPushToast({
+        tone: 'success',
+        title: lang === 'en' ? 'Jobs paused' : 'تم إيقاف الوظائف مؤقتاً',
+        message:
+          lang === 'en'
+            ? `${count} job posting(s) marked PAUSED and synced to Firestore.`
+            : `تم إيقاف ${count} وظيفة مؤقتاً ومزامنتها مع قاعدة البيانات.`,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Bulk pause failed' : 'فشل الإيقاف الجماعي للوظائف',
+        message: err instanceof Error ? err.message : 'Could not pause selected jobs.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBulkDeleteJobs = async (targets: JobDoc[]) => {
+    if (!actorUid || targets.length === 0) return;
+    setBusyKey('jobs-bulk-delete');
+    try {
+      const count = await bulkDeleteJobsAdmin({
+        targets,
+        actorUid,
+        actorName,
+      });
+      await loadSnapshot();
+      setSelectedJobIds([]);
+      setConfirmBulkDeleteJobs(false);
+      onPushToast({
+        tone: 'info',
+        title: lang === 'en' ? 'Jobs deleted' : 'تم حذف الوظائف',
+        message:
+          lang === 'en'
+            ? `${count} job posting(s) permanently removed from Firestore.`
+            : `تم حذف ${count} وظيفة ومزامنة قاعدة البيانات.`,
+      });
+    } catch (err) {
+      onPushToast({
+        tone: 'warning',
+        title: lang === 'en' ? 'Bulk delete failed' : 'فشل الحذف الجماعي للوظائف',
+        message: err instanceof Error ? err.message : 'Could not delete selected jobs.',
       });
     } finally {
       setBusyKey(null);
@@ -882,6 +966,27 @@ export function AdminDashboard({
     });
   }, [snapshot?.jobs, adminSearch, jobStatusFilter]);
 
+  useEffect(() => {
+    const existingIds = new Set((snapshot?.jobs ?? []).map((j) => j.id));
+    setSelectedJobIds((prev) => prev.filter((id) => existingIds.has(id)));
+  }, [snapshot?.jobs]);
+
+  const selectedJobIdSet = useMemo(() => new Set(selectedJobIds), [selectedJobIds]);
+  const jobSelection = useMemo(
+    () => getJobSelectionSummary(filteredJobs, selectedJobIds),
+    [filteredJobs, selectedJobIds]
+  );
+
+  const handleToggleSelectAllJobs = () => {
+    setConfirmBulkDeleteJobs(false);
+    setSelectedJobIds((prev) => toggleSelectAllJobIds(prev, filteredJobs));
+  };
+
+  const handleToggleSelectJob = (jobId: string) => {
+    setConfirmBulkDeleteJobs(false);
+    setSelectedJobIds((prev) => toggleJobSelectionId(prev, jobId));
+  };
+
   const filteredLogs = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
     return (snapshot?.auditLogs ?? []).filter((log) => {
@@ -983,6 +1088,16 @@ export function AdminDashboard({
                   ar: 'الإعدادات',
                   icon: <Settings className="h-3.5 w-3.5" aria-hidden="true" />,
                 },
+                ...(canAccessDangerSection
+                  ? [
+                      {
+                        id: 'dangerous' as const,
+                        en: 'Dangerous',
+                        ar: 'منطقة الخطر',
+                        icon: <ShieldAlert className="h-3.5 w-3.5 text-red-600 dark:text-red-400" aria-hidden="true" />,
+                      },
+                    ]
+                  : []),
               ] as const
             ).map((tab) => (
               <button
@@ -993,8 +1108,12 @@ export function AdminDashboard({
                 onClick={() => setActiveTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                   activeTab === tab.id
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
+                    ? tab.id === 'dangerous'
+                      ? 'bg-red-600 text-white shadow-xs dark:bg-red-700'
+                      : 'bg-card text-foreground shadow-xs'
+                    : tab.id === 'dangerous'
+                      ? 'text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/40'
+                      : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 {tab.icon}
@@ -1992,6 +2111,93 @@ export function AdminDashboard({
                   </div>
                 </div>
 
+                {jobSelection.selectedCount > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-foreground">
+                        {lang === 'en'
+                          ? `${jobSelection.selectedCount} job(s) selected`
+                          : `تم تحديد ${jobSelection.selectedCount} وظيفة`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedJobIds([]);
+                          setConfirmBulkDeleteJobs(false);
+                        }}
+                        className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                      >
+                        {lang === 'en' ? 'Clear selection' : 'إلغاء التحديد'}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={jobSelection.pausableCount === 0 || Boolean(busyKey)}
+                        onClick={() => void handleBulkPauseJobs(jobSelection.selectedTargets)}
+                      >
+                        <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {busyKey === 'jobs-bulk-pause'
+                            ? lang === 'en'
+                              ? 'Pausing...'
+                              : 'جارٍ الإيقاف...'
+                            : lang === 'en'
+                              ? `Bulk Pause (${jobSelection.pausableCount})`
+                              : `إيقاف جماعي (${jobSelection.pausableCount})`}
+                        </span>
+                      </Button>
+
+                      {confirmBulkDeleteJobs ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => void handleBulkDeleteJobs(jobSelection.selectedTargets)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {busyKey === 'jobs-bulk-delete'
+                                ? lang === 'en'
+                                  ? 'Deleting...'
+                                  : 'جارٍ الحذف...'
+                                : lang === 'en'
+                                  ? `Confirm Delete (${jobSelection.selectedCount})`
+                                  : `تأكيد الحذف (${jobSelection.selectedCount})`}
+                            </span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => setConfirmBulkDeleteJobs(false)}
+                          >
+                            {lang === 'en' ? 'Cancel' : 'إلغاء'}
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => setConfirmBulkDeleteJobs(true)}
+                          className="border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {lang === 'en'
+                              ? `Bulk Delete (${jobSelection.selectedCount})`
+                              : `حذف جماعي (${jobSelection.selectedCount})`}
+                          </span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {filteredJobs.length === 0 ? (
                   <EmptyState
                     icon={<Briefcase className="h-5 w-5" />}
@@ -2006,6 +2212,25 @@ export function AdminDashboard({
                   <Table>
                     <TableHeader>
                       <TableRow>
+                        <TableHead className="w-10">
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 cursor-pointer rounded border-input accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+                            checked={jobSelection.allVisibleSelected}
+                            disabled={filteredJobs.length === 0 || Boolean(busyKey)}
+                            ref={(el) => {
+                              if (el) {
+                                el.indeterminate = jobSelection.someVisibleSelected;
+                              }
+                            }}
+                            onChange={handleToggleSelectAllJobs}
+                            aria-label={
+                              lang === 'en'
+                                ? 'Select all visible job postings'
+                                : 'تحديد كل الوظائف المعروضة'
+                            }
+                          />
+                        </TableHead>
                         <TableHead>{lang === 'en' ? 'Role & Company' : 'الوظيفة والشركة'}</TableHead>
                         <TableHead>{lang === 'en' ? 'Location' : 'الموقع'}</TableHead>
                         <TableHead>{lang === 'en' ? 'Compensation' : 'الراتب'}</TableHead>
@@ -2014,8 +2239,24 @@ export function AdminDashboard({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredJobs.map((job) => (
-                        <TableRow key={job.id}>
+                      {filteredJobs.map((job) => {
+                        const isJobChecked = selectedJobIdSet.has(job.id);
+                        return (
+                        <TableRow key={job.id} className={isJobChecked ? 'bg-primary/5' : undefined}>
+                          <TableCell>
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 cursor-pointer rounded border-input accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+                              checked={isJobChecked}
+                              disabled={Boolean(busyKey)}
+                              onChange={() => handleToggleSelectJob(job.id)}
+                              aria-label={
+                                lang === 'en'
+                                  ? `Select job ${job.title}`
+                                  : `تحديد الوظيفة ${job.title}`
+                              }
+                            />
+                          </TableCell>
                           <TableCell>
                             <div className="space-y-0.5">
                               <p className="font-semibold text-foreground">{job.title}</p>
@@ -2053,7 +2294,7 @@ export function AdminDashboard({
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={busyKey === `job-${job.id}`}
+                                  disabled={busyKey === `job-${job.id}` || Boolean(busyKey)}
                                   onClick={() =>
                                     void handleModerateJob(job, 'PUBLISHED', job.isUrgent)
                                   }
@@ -2066,7 +2307,7 @@ export function AdminDashboard({
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={busyKey === `job-${job.id}`}
+                                  disabled={busyKey === `job-${job.id}` || Boolean(busyKey)}
                                   onClick={() =>
                                     void handleModerateJob(job, 'PAUSED', job.isUrgent)
                                   }
@@ -2078,7 +2319,7 @@ export function AdminDashboard({
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                disabled={busyKey === `job-${job.id}`}
+                                disabled={busyKey === `job-${job.id}` || Boolean(busyKey)}
                                 onClick={() =>
                                   void handleModerateJob(job, job.status, !job.isUrgent)
                                 }
@@ -2091,21 +2332,23 @@ export function AdminDashboard({
                                     ? 'Mark Urgent'
                                     : 'تمييز عاجل'}
                               </Button>
-                              {job.source === 'firestore' && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={busyKey === `job-del-${job.id}`}
-                                  onClick={() => void handleDeleteJob(job)}
-                                  className="border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                </Button>
-                              )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busyKey === `job-del-${job.id}` || Boolean(busyKey)}
+                                onClick={() => void handleDeleteJob(job)}
+                                aria-label={
+                                  lang === 'en' ? `Delete ${job.title}` : `حذف ${job.title}`
+                                }
+                                className="border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
                             </div>
                           </TableCell>
                         </TableRow>
-                      ))}
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 )}
@@ -2271,6 +2514,17 @@ export function AdminDashboard({
                   onJumpToAuth={onJumpToAuth}
                 />
               </section>
+            )}
+
+            {/* TAB 10: DANGEROUS DATA RESET ZONE (ADMIN ONLY) */}
+            {activeTab === 'dangerous' && canAccessDangerSection && (
+              <AdminDangerResetSection
+                lang={lang}
+                actorUid={actorUid}
+                actorName={actorName}
+                onReloadDashboard={loadSnapshot}
+                onPushToast={onPushToast}
+              />
             )}
           </>
         )}

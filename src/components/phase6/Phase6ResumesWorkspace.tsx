@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileEdit, UploadCloud } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import type { Lang } from '../../data/productPlan';
@@ -12,6 +12,8 @@ import { ResumeUploadZone } from './ResumeUploadZone';
 
 interface Phase6ResumesWorkspaceProps {
   lang: Lang;
+  initialStudioTab?: 'upload' | 'manual';
+  studioTabSyncNonce?: number;
   onPushToast: (toast: Omit<ToastItem, 'id'>) => void;
   onJumpToAuth: () => void;
 }
@@ -20,14 +22,22 @@ type StudioTab = 'upload' | 'manual';
 
 export function Phase6ResumesWorkspace({
   lang,
+  initialStudioTab,
+  studioTabSyncNonce,
   onPushToast,
   onJumpToAuth,
 }: Phase6ResumesWorkspaceProps) {
   const { effectiveRole, isAdmin } = useAuth();
-  const [studioTab, setStudioTab] = useState<StudioTab>('manual');
+  const [studioTab, setStudioTab] = useState<StudioTab>(initialStudioTab ?? 'manual');
   const [selectedResume, setSelectedResume] = useState<
     ResumeVersionInput | ResumeVersionDoc | null
   >(null);
+
+  useEffect(() => {
+    if (initialStudioTab) {
+      setStudioTab(initialStudioTab);
+    }
+  }, [initialStudioTab, studioTabSyncNonce]);
 
   const isEmployerOnly = effectiveRole === 'EMPLOYER' && !isAdmin;
   const isJobSeekerBlockedFromExcel =

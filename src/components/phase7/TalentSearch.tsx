@@ -1498,7 +1498,7 @@ export function TalentSearch({
   onOpenThread,
 }: TalentSearchProps) {
   return (
-    <section id="talent-directory" className="space-y-4">
+    <section id="talent-directory-panel" className="space-y-4">
       <ProtectedRoute
         lang={lang}
         allowedRoles={['EMPLOYER', 'ADMIN']}

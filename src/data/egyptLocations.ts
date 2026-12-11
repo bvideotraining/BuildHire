@@ -53,13 +53,35 @@ const CITY_MAP = new Map<string, EgyptCityOption>(
   EGYPT_CITIES.map((c) => [c.value.toLowerCase(), c])
 );
 
+const CITY_ALIAS_CANONICAL: Record<string, string> = {
+  'new capital': 'new administrative capital',
+  'admin capital': 'new administrative capital',
+  '6 october': '6th of october',
+  '6th october': '6th of october',
+  '10 ramadan': '10th of ramadan',
+  '10th ramadan': '10th of ramadan',
+  'obour city': 'obour',
+  'el shorouk': 'shorouk',
+  'al shorouk': 'shorouk',
+};
+
+function resolveCityOption(cityValue: string): EgyptCityOption | undefined {
+  const key = cityValue.trim().toLowerCase();
+  return CITY_MAP.get(key) ?? CITY_MAP.get(CITY_ALIAS_CANONICAL[key] ?? '');
+}
+
 export function getEgyptCityLabel(cityValue: string, lang: Lang): string {
-  const matched = CITY_MAP.get(cityValue.trim().toLowerCase());
+  const matched = resolveCityOption(cityValue);
   if (!matched) return cityValue;
+  if (lang === 'en' && !CITY_MAP.has(cityValue.trim().toLowerCase())) {
+    return cityValue;
+  }
   return matched[lang];
 }
 
 export function matchesEgyptCity(jobLocation: string, selectedCity: string): boolean {
   if (!selectedCity || selectedCity === 'ALL') return true;
-  return jobLocation.trim().toLowerCase() === selectedCity.trim().toLowerCase();
+  const a = resolveCityOption(jobLocation)?.value ?? jobLocation.trim();
+  const b = resolveCityOption(selectedCity)?.value ?? selectedCity.trim();
+  return a.toLowerCase() === b.toLowerCase();
 }

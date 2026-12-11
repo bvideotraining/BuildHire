@@ -317,6 +317,8 @@ export interface SeekerProfileDoc extends SeekerProfileInput {
 export interface CatalogModerationConfig {
   hiddenSeekerUids: string[];
   deletedSeekerUids: string[];
+  pausedJobIds: string[];
+  deletedJobIds: string[];
 }
 
 export interface EmployerCompanyInput {
@@ -825,11 +827,18 @@ export async function fetchCatalogModerationConfig(): Promise<CatalogModerationC
   try {
     const snap = await getDoc(doc(db, 'siteConfig', 'catalogModeration'));
     if (!snap.exists()) {
-      return { hiddenSeekerUids: [], deletedSeekerUids: [] };
+      return {
+        hiddenSeekerUids: [],
+        deletedSeekerUids: [],
+        pausedJobIds: [],
+        deletedJobIds: [],
+      };
     }
     const data = snap.data() as {
       hiddenSeekerUids?: unknown;
       deletedSeekerUids?: unknown;
+      pausedJobIds?: unknown;
+      deletedJobIds?: unknown;
     };
     return {
       hiddenSeekerUids: Array.isArray(data.hiddenSeekerUids)
@@ -838,9 +847,20 @@ export async function fetchCatalogModerationConfig(): Promise<CatalogModerationC
       deletedSeekerUids: Array.isArray(data.deletedSeekerUids)
         ? data.deletedSeekerUids.filter((id): id is string => typeof id === 'string')
         : [],
+      pausedJobIds: Array.isArray(data.pausedJobIds)
+        ? data.pausedJobIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      deletedJobIds: Array.isArray(data.deletedJobIds)
+        ? data.deletedJobIds.filter((id): id is string => typeof id === 'string')
+        : [],
     };
   } catch {
-    return { hiddenSeekerUids: [], deletedSeekerUids: [] };
+    return {
+      hiddenSeekerUids: [],
+      deletedSeekerUids: [],
+      pausedJobIds: [],
+      deletedJobIds: [],
+    };
   }
 }
 

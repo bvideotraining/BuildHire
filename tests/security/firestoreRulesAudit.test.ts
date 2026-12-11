@@ -183,5 +183,81 @@ describe('Firestore Security Rules Hardening & Parity Audit', () => {
       blueprint.entities.AuditLog?.properties?.action?.enum?.includes('SEEKER_PROFILE_DELETED')
     );
   });
+
+  it('restricts /adminSecrets/{secretKey} exclusively to verified admins and documents AdminSecret in blueprint', () => {
+    assert.match(rules, /function isValidAdminSecret\(data\)/);
+    assert.match(rules, /match \/adminSecrets\/\{secretKey\}[\s\S]*allow get: if isAdmin\(\) && isValidId\(secretKey\);/);
+    assert.match(rules, /match \/adminSecrets\/\{secretKey\}[\s\S]*allow list: if isAdmin\(\);/);
+    assert.match(rules, /match \/adminSecrets\/\{secretKey\}[\s\S]*allow create, update: if isAdmin\(\)/);
+    assert.match(rules, /match \/adminSecrets\/\{secretKey\}[\s\S]*allow delete: if isAdmin\(\) && isValidId\(secretKey\);/);
+
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: { AdminSecret?: { properties?: Record<string, unknown> } };
+      firestore: Record<string, unknown>;
+    };
+    assert.ok(blueprint.entities.AdminSecret?.properties?.key);
+    assert.ok(blueprint.entities.AdminSecret?.properties?.value);
+    assert.ok(blueprint.entities.AdminSecret?.properties?.category);
+    assert.ok(blueprint.firestore['/adminSecrets/{secretKey}']);
+  });
+
+  it('validates optional Arabic localization (*Ar) fields on jobs in rules and blueprint', () => {
+    for (const key of [
+      'titleAr',
+      'companyNameAr',
+      'descriptionAr',
+      'requirementsAr',
+      'noticePeriodAr',
+      'benefitsAr',
+      'screeningQuestionAr',
+    ]) {
+      assert.match(
+        rules,
+        new RegExp(`function isValidJob\\(data\\)[\\s\\S]*'${key}'`),
+        `Expected ${key} in isValidJob`
+      );
+      assert.match(
+        rules,
+        new RegExp(`match /jobs/\\{jobId\\}[\\s\\S]*'${key}'`),
+        `Expected ${key} in /jobs/{jobId} update whitelist`
+      );
+    }
+
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: { Job?: { properties?: Record<string, unknown> } };
+    };
+    for (const key of [
+      'titleAr',
+      'companyNameAr',
+      'descriptionAr',
+      'requirementsAr',
+      'noticePeriodAr',
+      'benefitsAr',
+      'screeningQuestionAr',
+    ]) {
+      assert.ok(blueprint.entities.Job?.properties?.[key], `Missing ${key} in Job blueprint`);
+    }
+  });
+
+  it('allows SYSTEM_DATA_RESET audit log action for verified admin resets in rules and blueprint', () => {
+    assert.match(rules, /function isValidAuditLog\(data\)[\s\S]*'SYSTEM_DATA_RESET'/);
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: { AuditLog?: { properties?: { action?: { enum?: string[] } } } };
+    };
+    assert.ok(blueprint.entities.AuditLog?.properties?.action?.enum?.includes('SYSTEM_DATA_RESET'));
+  });
+
+  it('validates catalogModeration job pause/delete tracking and safe admin job deletion in rules and blueprint', () => {
+    assert.match(rules, /function isValidCatalogModeration\(data\)[\s\S]*'pausedJobIds', 'deletedJobIds'/);
+    assert.match(
+      rules,
+      /match \/jobs\/\{jobId\}[\s\S]*allow delete: if isVerifiedUser\(\) && isValidId\(jobId\) && \(\s*isAdmin\(\) \|\|\s*\(resource != null && existing\(\)\.ownerUid == request\.auth\.uid\)\s*\);/
+    );
+    const blueprint = JSON.parse(blueprintRaw) as {
+      entities: { SiteConfig?: { properties?: Record<string, unknown> } };
+    };
+    assert.ok(blueprint.entities.SiteConfig?.properties?.pausedJobIds);
+    assert.ok(blueprint.entities.SiteConfig?.properties?.deletedJobIds);
+  });
 });
 

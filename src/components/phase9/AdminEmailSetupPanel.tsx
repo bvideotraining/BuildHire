@@ -30,6 +30,7 @@ import {
   type TestNotificationResponse,
 } from '../../lib/notificationService';
 import { fetchEmailSettings, saveEmailSettings } from '../../lib/settingsFirestore';
+import { SECRETS_UPDATED_EVENT } from '../../lib/secretsClient';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import type { ToastItem } from '../ui/feedback-data';
@@ -81,13 +82,15 @@ const ENV_TEMPLATES: Record<
     ].join('\n'),
   },
   WEBHOOK: {
-    titleEn: 'Option C — HTTPS Automation Webhook (n8n / Zapier / Make)',
-    titleAr: 'الخيار ج — رابط Webhook خارجي عبر HTTPS',
-    noteEn: 'Posts structured JSON payloads (from, to, subject, text, html, eventType) to a public HTTPS URL.',
-    noteAr: 'يرسل حمولة JSON كاملة إلى رابط أتمتة خارجي محمي ببروتوكول HTTPS.',
+    titleEn: 'Option C — HTTPS Automation Webhook (Optional Fallback)',
+    titleAr: 'الخيار ج — رابط Webhook خارجي عبر HTTPS (بديل اختياري)',
+    noteEn:
+      'Only used if RESEND_API_KEY and SMTP_* are NOT set (priority: Resend -> SMTP -> Webhook). Paste a webhook trigger URL created in n8n, Make, Zapier, or Google Apps Script that accepts POST JSON { from, to, subject, text, html, eventType, jobId, candidateUid }.',
+    noteAr:
+      'يُستخدم فقط في حال عدم ضبط RESEND_API_KEY أو SMTP_* (الأولوية: Resend ثم SMTP ثم Webhook). الصق رابط Webhook أنشأته في n8n أو Make أو Zapier.',
     vars: [
       'EMAIL_FROM=recruitment@yourdomain.com',
-      'EMAIL_WEBHOOK_URL=https://hooks.yourdomain.com/buildhire-email',
+      'EMAIL_WEBHOOK_URL=https://hook.eu2.make.com/your-webhook-id',
     ].join('\n'),
   },
 };
@@ -150,6 +153,13 @@ export function AdminEmailSetupPanel({
 
   useEffect(() => {
     void loadPanelData();
+    const handleSecretsUpdated = () => {
+      void loadPanelData();
+    };
+    window.addEventListener(SECRETS_UPDATED_EVENT, handleSecretsUpdated);
+    return () => {
+      window.removeEventListener(SECRETS_UPDATED_EVENT, handleSecretsUpdated);
+    };
   }, [loadPanelData]);
 
   const handleCopySnippet = async (preset: ProviderPreset) => {
@@ -247,30 +257,82 @@ export function AdminEmailSetupPanel({
     }
   };
 
+  const usingResendSandboxSender =
+    providerStatus?.activeProvider === 'RESEND' && !providerStatus?.fromAddressConfigured;
+  const hasPrimaryProvider = Boolean(providerStatus?.hasResend || providerStatus?.hasSmtp);
+
   const envFlags = [
     {
       key: 'EMAIL_FROM',
-      active: Boolean(providerStatus?.fromAddressConfigured),
-      descEn: 'Sender email address shown on outgoing candidate notifications.',
-      descAr: 'عنوان المرسل الظاهر في رسائل البريد الصادرة للمرشحين.',
+      active: Boolean(providerStatus?.fromAddressConfigured) || usingResendSandboxSender,
+      badgeEn: providerStatus?.fromAddressConfigured
+        ? 'Set'
+        : usingResendSandboxSender
+          ? 'Sandbox'
+          : 'Unset',
+      badgeAr: providerStatus?.fromAddressConfigured
+        ? 'مُفعّل'
+        : usingResendSandboxSender
+          ? 'تجريبي'
+          : 'غير محدد',
+      descEn: usingResendSandboxSender
+        ? 'Defaults to onboarding@resend.dev for Resend sandbox tests until you verify a custom domain.'
+        : 'Sender email address shown on outgoing candidate notifications.',
+      descAr: usingResendSandboxSender
+        ? 'يستخدم onboarding@resend.dev افتراضياً لاختبارات Resend حتى توثق نطاقك المخصص.'
+        : 'عنوان المرسل الظاهر في رسائل البريد الصادرة للمرشحين.',
     },
     {
       key: 'RESEND_API_KEY',
       active: Boolean(providerStatus?.hasResend),
+      badgeEn: providerStatus?.hasResend
+        ? 'Set'
+        : providerStatus?.configured
+          ? 'Optional'
+          : 'Unset',
+      badgeAr: providerStatus?.hasResend
+        ? 'مُفعّل'
+        : providerStatus?.configured
+          ? 'اختياري'
+          : 'غير محدد',
       descEn: 'Resend API key for zero-SMTP HTTP email delivery.',
       descAr: 'مفتاح Resend لإرسال البريد عبر واجهة برمجية مباشرة.',
     },
     {
       key: 'SMTP_HOST / USER / PASS',
       active: Boolean(providerStatus?.hasSmtp),
+      badgeEn: providerStatus?.hasSmtp
+        ? 'Set'
+        : providerStatus?.hasResend || providerStatus?.hasWebhook
+          ? 'Optional'
+          : 'Unset',
+      badgeAr: providerStatus?.hasSmtp
+        ? 'مُفعّل'
+        : providerStatus?.hasResend || providerStatus?.hasWebhook
+          ? 'اختياري'
+          : 'غير محدد',
       descEn: 'Standard SMTP relay credentials (port 587 or 465).',
       descAr: 'بيانات خادم SMTP القياسي (منفذ 587 أو 465).',
     },
     {
       key: 'EMAIL_WEBHOOK_URL',
       active: Boolean(providerStatus?.hasWebhook),
-      descEn: 'Verified external HTTPS endpoint for custom email pipelines.',
-      descAr: 'رابط HTTPS خارجي معتمد لأتمتة إرسال البريد.',
+      badgeEn: providerStatus?.hasWebhook
+        ? 'Set'
+        : hasPrimaryProvider
+          ? 'Optional'
+          : 'Unset',
+      badgeAr: providerStatus?.hasWebhook
+        ? 'مُفعّل'
+        : hasPrimaryProvider
+          ? 'اختياري'
+          : 'غير محدد',
+      descEn: hasPrimaryProvider
+        ? `Not needed while ${providerStatus?.activeProvider} is active. Only for custom external n8n/Zapier/Make pipelines.`
+        : 'Optional external HTTPS webhook URL (n8n, Make, Zapier) when not using Resend or SMTP.',
+      descAr: hasPrimaryProvider
+        ? `غير مطلوب طالما أن ${providerStatus?.activeProvider} نشط. مخصص فقط لربط n8n أو Zapier أو Make.`
+        : 'رابط HTTPS خارجي اختياري (n8n أو Make أو Zapier) عند عدم استخدام Resend أو SMTP.',
     },
   ];
 
@@ -326,14 +388,16 @@ export function AdminEmailSetupPanel({
                   <code className="font-mono text-xs font-semibold text-foreground">
                     {flag.key}
                   </code>
-                  <StatusMarker tone={flag.active ? 'verified' : 'neutral'}>
-                    {flag.active
-                      ? lang === 'en'
-                        ? 'Set'
-                        : 'مُفعّل'
-                      : lang === 'en'
-                        ? 'Unset'
-                        : 'غير محدد'}
+                  <StatusMarker
+                    tone={
+                      flag.badgeEn === 'Sandbox'
+                        ? 'featured'
+                        : flag.active
+                          ? 'verified'
+                          : 'neutral'
+                    }
+                  >
+                    {lang === 'en' ? flag.badgeEn : flag.badgeAr}
                   </StatusMarker>
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
@@ -669,7 +733,18 @@ export function AdminEmailSetupPanel({
                   {lastTestResult.providerMessageId ? ` · ID: ${lastTestResult.providerMessageId}` : ''}
                 </p>
                 {lastTestResult.errorDetail && (
-                  <p className="text-xs text-destructive">{lastTestResult.errorDetail}</p>
+                  <div className="space-y-1.5">
+                    <p className="text-xs text-destructive">{lastTestResult.errorDetail}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.location.hash = '#settings-secrets';
+                      }}
+                      className="text-xs font-semibold text-primary hover:underline"
+                    >
+                      {lang === 'en' ? 'Open Settings -> Secrets' : 'فتح الإعدادات -> الأسرار والمفاتيح'}
+                    </button>
+                  </div>
                 )}
               </div>
             )}

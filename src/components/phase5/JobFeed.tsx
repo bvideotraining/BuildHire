@@ -37,6 +37,8 @@ import {
   matchesSalaryRange,
 } from '../../lib/salaryFilter';
 import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { getCachedJobTranslation, resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
 import { Checkbox, Input, Label, Select } from '../ui/form-controls';
@@ -197,9 +199,17 @@ export function JobFeed({
           'en',
           job.siteLocation
         );
+        const localizedAr = resolveLocalizedJob(
+          job,
+          'ar',
+          getCachedJobTranslation(job, 'ar'),
+          dropdowns.cities
+        );
         const haystack = [
           job.title,
+          localizedAr.title,
           job.companyName,
+          localizedAr.companyName,
           job.siteLocation,
           cityEn,
           cityAr,
@@ -271,6 +281,8 @@ export function JobFeed({
     const start = (safePage - 1) * pageSize;
     return filteredJobs.slice(start, start + pageSize);
   }, [filteredJobs, safePage, pageSize]);
+
+  const { translationsByJobId } = useJobTranslations(paginatedJobs, lang);
 
   const resetFilters = () => {
     setKeyword('');
@@ -784,6 +796,12 @@ export function JobFeed({
             const hasApplied = appliedJobIds.has(job.id);
             const isSaved = Boolean(savedJobIds?.has(job.id));
             const catLabel = categoryNameBySlug.get(job.categorySlug);
+            const localized = resolveLocalizedJob(
+              job,
+              lang,
+              translationsByJobId[job.id],
+              dropdowns.cities
+            );
 
             return (
               <div
@@ -807,7 +825,7 @@ export function JobFeed({
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-display text-base font-semibold text-foreground">
-                        {job.title}
+                        {localized.title}
                       </h3>
                       {job.isUrgent && (
                         <StatusMarker tone="urgent">
@@ -827,17 +845,11 @@ export function JobFeed({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                      <span className="font-medium text-foreground">{job.companyName}</span>
+                      <span className="font-medium text-foreground">{localized.companyName}</span>
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1">
                         <MapPin className="h-3 w-3" aria-hidden="true" />
-                        {getDropdownOptionLabel(
-                          dropdowns.cities,
-                          job.siteLocation,
-                          lang,
-                          getEgyptCityLabel(job.siteLocation, lang)
-                        )}
-                        , {lang === 'en' ? 'Egypt' : 'مصر'}
+                        {localized.location}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{catLabel ? catLabel[lang] : job.categorySlug}</span>
@@ -876,8 +888,8 @@ export function JobFeed({
                         }
                         aria-label={
                           lang === 'en'
-                            ? `Share ${job.title} on social media`
-                            : `مشاركة ${job.title}`
+                            ? `Share ${localized.title} on social media`
+                            : `مشاركة ${localized.title}`
                         }
                         className="rounded-md border border-border bg-card p-1.5 text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
                       >

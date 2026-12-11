@@ -84,8 +84,10 @@ import {
 } from '../ui/feedback-data';
 import { Checkbox, Input, Label, Select, Textarea } from '../ui/form-controls';
 import { AdminEmailSetupPanel } from '../phase9/AdminEmailSetupPanel';
+import { AdminSecretsPanel } from './AdminSecretsPanel';
 import { ClaudeLinkedinSetupPanel } from './ClaudeLinkedinSetupPanel';
 import { SetupGuideList } from './SetupGuideList';
+import { SECRETS_UPDATED_EVENT } from '../../lib/secretsClient';
 
 export type SettingsTab =
   | 'firebase'
@@ -94,7 +96,8 @@ export type SettingsTab =
   | 'rbac'
   | 'ai'
   | 'integrations'
-  | 'email';
+  | 'email'
+  | 'secrets';
 
 interface SettingsCenterProps {
   lang: Lang;
@@ -245,6 +248,16 @@ export function SettingsCenter({
   }, [loadAll]);
 
   useEffect(() => {
+    const handleSecretsUpdated = () => {
+      void loadAll();
+    };
+    window.addEventListener(SECRETS_UPDATED_EVENT, handleSecretsUpdated);
+    return () => {
+      window.removeEventListener(SECRETS_UPDATED_EVENT, handleSecretsUpdated);
+    };
+  }, [loadAll]);
+
+  useEffect(() => {
     const handleAutoSyncEvent = (event: Event) => {
       const detail = (event as CustomEvent<{ enabled?: boolean }>).detail;
       if (typeof detail?.enabled === 'boolean') {
@@ -276,6 +289,7 @@ export function SettingsCenter({
         '#settings-ai': 'ai',
         '#settings-integrations': 'integrations',
         '#settings-email': 'email',
+        '#settings-secrets': 'secrets',
       };
       const matched = map[hash];
       if (matched) {
@@ -778,6 +792,12 @@ export function SettingsCenter({
                 en: 'Email & Env Setup',
                 ar: 'إعداد البريد والمتغيرات',
                 icon: <Mail className="h-3.5 w-3.5" aria-hidden="true" />,
+              },
+              {
+                id: 'secrets' as const,
+                en: 'Secrets',
+                ar: 'الأسرار والمفاتيح',
+                icon: <Lock className="h-3.5 w-3.5" aria-hidden="true" />,
               },
             ] as const
           ).map((tab) => (
@@ -2183,6 +2203,20 @@ export function SettingsCenter({
               steps={EMAIL_SETUP_STEPS}
             />
           )}
+        </section>
+      )}
+
+      {/* TAB 8: SERVER SECRETS & ENVIRONMENT VARIABLES */}
+      {activeTab === 'secrets' && (
+        <section id="settings-secrets" className="space-y-6">
+          <AdminSecretsPanel
+            lang={lang}
+            isAdmin={isAdmin}
+            actorUid={actorUid}
+            actorName={actorName}
+            onPushToast={onPushToast}
+            onJumpToAuth={onJumpToAuth}
+          />
         </section>
       )}
     </div>

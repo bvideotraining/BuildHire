@@ -34,6 +34,8 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { getCachedJobTranslation, resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import {
   extractJobIdFromCampaign,
   getRelatedCategoryJobs,
@@ -151,15 +153,6 @@ export function SharedJobPage({
     void loadUserContext();
   }, [loadUserContext]);
 
-  useEffect(() => {
-    if (!activeJob) return;
-    const prevTitle = document.title;
-    document.title = `${activeJob.title} — ${activeJob.companyName} | ${siteTitle}`;
-    return () => {
-      document.title = prevTitle;
-    };
-  }, [activeJob, siteTitle]);
-
   const appliedJobIds = useMemo(
     () => new Set(myApplications.map((a) => a.jobId)),
     [myApplications]
@@ -189,9 +182,19 @@ export function SharedJobPage({
         'ar',
         getEgyptCityLabel(job.siteLocation, 'ar')
       );
+      const localizedItem = resolveLocalizedJob(
+        job,
+        lang,
+        getCachedJobTranslation(job, lang),
+        dropdowns.cities
+      );
       const haystack = [
         job.title,
+        job.titleAr ?? '',
+        localizedItem.title,
         job.companyName,
+        job.companyNameAr ?? '',
+        localizedItem.companyName,
         job.siteLocation,
         cityLabelEn,
         cityLabelAr,
@@ -202,12 +205,41 @@ export function SharedJobPage({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [publishedSidebarJobs, sidebarSearch, sidebarUrgentOnly, dropdowns.categories, dropdowns.cities]);
+  }, [publishedSidebarJobs, sidebarSearch, sidebarUrgentOnly, dropdowns.categories, dropdowns.cities, lang]);
 
   const relatedCategoryJobs = useMemo(
     () => getRelatedCategoryJobs(publishedSidebarJobs, activeJob, 6),
     [publishedSidebarJobs, activeJob]
   );
+
+  const jobsToTranslate = useMemo(() => {
+    const map = new Map<string, JobDoc>();
+    if (activeJob) map.set(activeJob.id, activeJob);
+    for (const rel of relatedCategoryJobs) map.set(rel.id, rel);
+    for (const sb of filteredSidebarJobs.slice(0, 12)) map.set(sb.id, sb);
+    return Array.from(map.values());
+  }, [activeJob, relatedCategoryJobs, filteredSidebarJobs]);
+
+  const { translationsByJobId } = useJobTranslations(jobsToTranslate, lang);
+
+  const activeLocalized = useMemo(() => {
+    if (!activeJob) return null;
+    return resolveLocalizedJob(
+      activeJob,
+      lang,
+      translationsByJobId[activeJob.id],
+      dropdowns.cities
+    );
+  }, [activeJob, lang, translationsByJobId, dropdowns.cities]);
+
+  useEffect(() => {
+    if (!activeJob || !activeLocalized) return;
+    const prevTitle = document.title;
+    document.title = `${activeLocalized.title} — ${activeLocalized.companyName} | ${siteTitle}`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [activeJob, activeLocalized, siteTitle]);
 
   const activeCategoryLabel = useMemo(() => {
     if (!activeJob) return '';
@@ -251,6 +283,12 @@ export function SharedJobPage({
         return;
       }
       const alreadySaved = savedJobIds.has(job.id);
+      const localizedJobTitle = resolveLocalizedJob(
+        job,
+        lang,
+        translationsByJobId[job.id] ?? getCachedJobTranslation(job, lang),
+        dropdowns.cities
+      ).title;
       try {
         if (alreadySaved) {
           await removeSavedJobBookmark(user.uid, job.id);
@@ -262,7 +300,7 @@ export function SharedJobPage({
           onPushToast({
             tone: 'info',
             title: lang === 'en' ? 'Removed from Saved Jobs' : 'تمت الإزالة من المحفوظات',
-            message: job.title,
+            message: localizedJobTitle,
           });
         } else {
           await saveJobBookmark(user.uid, job);
@@ -270,7 +308,7 @@ export function SharedJobPage({
           onPushToast({
             tone: 'success',
             title: lang === 'en' ? 'Saved to Career Hub' : 'تم الحفظ في مركزي الوظيفي',
-            message: job.title,
+            message: localizedJobTitle,
           });
         }
       } catch (err) {
@@ -281,7 +319,7 @@ export function SharedJobPage({
         });
       }
     },
-    [user, userDoc, savedJobIds, lang, onPushToast]
+    [user, userDoc, savedJobIds, lang, onPushToast, translationsByJobId, dropdowns.cities]
   );
 
   return (
@@ -312,9 +350,9 @@ export function SharedJobPage({
               <span>{lang === 'en' ? 'All Jobs Marketplace' : 'سوق الوظائف الكامل'}</span>
             </Button>
 
-            {activeJob && (
+            {activeJob && activeLocalized && (
               <span className="hidden max-w-xs truncate text-xs font-medium text-muted-foreground lg:inline">
-                {activeJob.title} · {activeJob.companyName}
+                {activeLocalized.title} · {activeLocalized.companyName}
               </span>
             )}
           </div>
@@ -460,11 +498,11 @@ export function SharedJobPage({
                   <div className="max-h-[420px] space-y-2 overflow-y-auto pe-1">
                     {filteredSidebarJobs.map((item) => {
                       const selected = activeJob?.id === item.id;
-                      const itemCity = getDropdownOptionLabel(
-                        dropdowns.cities,
-                        item.siteLocation,
+                      const itemLocalized = resolveLocalizedJob(
+                        item,
                         lang,
-                        getEgyptCityLabel(item.siteLocation, lang)
+                        translationsByJobId[item.id],
+                        dropdowns.cities
                       );
                       const itemCat = getDropdownOptionLabel(
                         dropdowns.categories,
@@ -484,7 +522,7 @@ export function SharedJobPage({
                         >
                           <div className="flex items-start justify-between gap-2">
                             <p className="font-display text-sm font-semibold leading-snug text-foreground">
-                              {item.title}
+                              {itemLocalized.title}
                             </p>
                             {item.isUrgent && (
                               <StatusMarker tone="urgent">
@@ -493,9 +531,11 @@ export function SharedJobPage({
                             )}
                           </div>
                           <p className="mt-1 truncate text-xs text-muted-foreground">
-                            <span className="font-medium text-foreground">{item.companyName}</span>
+                            <span className="font-medium text-foreground">
+                              {itemLocalized.companyName}
+                            </span>
                             {' · '}
-                            {itemCity}
+                            {itemLocalized.cityLabel}
                           </p>
                           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                             <span className="truncate text-muted-foreground">{itemCat}</span>
@@ -614,8 +654,8 @@ export function SharedJobPage({
                 {activeJob.status !== 'PUBLISHED' && (
                   <div className="rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
                     {lang === 'en'
-                      ? `Previewing "${activeJob.title}" (${activeJob.status}). Only published jobs appear in public feeds.`
-                      : `معاينة الوظيفة "${activeJob.title}" (${activeJob.status}). الوظائف المنشورة فقط تظهر للزوار.`}
+                      ? `Previewing "${activeLocalized?.title ?? activeJob.title}" (${activeJob.status}). Only published jobs appear in public feeds.`
+                      : `معاينة الوظيفة "${activeLocalized?.title ?? activeJob.title}" (${activeJob.status}). الوظائف المنشورة فقط تظهر للزوار.`}
                   </div>
                 )}
 
@@ -681,11 +721,11 @@ export function SharedJobPage({
                   ) : (
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       {relatedCategoryJobs.map((rel) => {
-                        const relCity = getDropdownOptionLabel(
-                          dropdowns.cities,
-                          rel.siteLocation,
+                        const relLocalized = resolveLocalizedJob(
+                          rel,
                           lang,
-                          getEgyptCityLabel(rel.siteLocation, lang)
+                          translationsByJobId[rel.id],
+                          dropdowns.cities
                         );
                         const relApplied = appliedJobIds.has(rel.id);
                         const relSaved = savedJobIds.has(rel.id);
@@ -736,16 +776,18 @@ export function SharedJobPage({
                               </div>
 
                               <div>
-                                <CardTitle className="text-base leading-snug">{rel.title}</CardTitle>
+                                <CardTitle className="text-base leading-snug">
+                                  {relLocalized.title}
+                                </CardTitle>
                                 <CardDescription className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                                   <span className="inline-flex items-center gap-1 font-medium text-foreground">
                                     <Building2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                                    {rel.companyName}
+                                    {relLocalized.companyName}
                                   </span>
                                   <span aria-hidden="true">·</span>
                                   <span className="inline-flex items-center gap-1">
                                     <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                                    {relCity}
+                                    {relLocalized.cityLabel}
                                   </span>
                                 </CardDescription>
                               </div>

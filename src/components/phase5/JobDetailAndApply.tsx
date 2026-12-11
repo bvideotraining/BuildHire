@@ -28,6 +28,8 @@ import {
 } from '../../lib/jobsFirestore';
 import { fetchMyResumes, type ResumeVersionDoc } from '../../lib/resumesApi';
 import { formatPackageDisclosureLabel } from '../../lib/jobShareMedia';
+import { resolveLocalizedJob } from '../../lib/jobLocalization';
+import { useJobTranslations } from '../../hooks/useJobTranslations';
 import { dispatchOpenSharedJob, extractUrlUtmSource } from '../../lib/socialShare';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, StatusMarker } from '../ui/card';
@@ -93,6 +95,15 @@ export function JobDetailAndApply({
     return extractUrlUtmSource(window.location.search);
   }, []);
 
+  const jobListForTranslation = useMemo(() => (job ? [job] : []), [job]);
+  const { translationsByJobId } = useJobTranslations(jobListForTranslation, lang);
+  const cachedTranslation = job ? translationsByJobId[job.id] : undefined;
+
+  const localizedJob = useMemo(() => {
+    if (!job) return null;
+    return resolveLocalizedJob(job, lang, cachedTranslation, dropdowns.cities);
+  }, [job, lang, cachedTranslation, dropdowns.cities]);
+
   const structuredDetails = useMemo(() => {
     if (!job) return null;
     const cityLabel = getDropdownOptionLabel(
@@ -101,27 +112,27 @@ export function JobDetailAndApply({
       lang,
       getEgyptCityLabel(job.siteLocation, lang)
     );
-    return deriveJobStructuredDetails(job, lang, cityLabel);
-  }, [job, lang, dropdowns.cities]);
+    return deriveJobStructuredDetails(job, lang, cityLabel, cachedTranslation);
+  }, [job, lang, dropdowns.cities, cachedTranslation]);
 
   const jobJsonLd = useMemo(() => {
-    if (!job || !structuredDetails) return null;
+    if (!job || !structuredDetails || !localizedJob) return null;
     return {
       '@context': 'https://schema.org/',
       '@type': 'JobPosting',
-      title: job.title,
+      title: localizedJob.title,
       description: `${structuredDetails.role} Requirements: ${structuredDetails.requirements} Benefits: ${structuredDetails.benefits}`,
       employmentType: job.employmentType,
       hiringOrganization: {
         '@type': 'Organization',
-        name: job.companyName,
+        name: localizedJob.companyName,
         ...(structuredDetails.companyUrl ? { sameAs: structuredDetails.companyUrl } : {}),
       },
       jobLocation: {
         '@type': 'Place',
         address: {
           '@type': 'PostalAddress',
-          addressLocality: job.siteLocation,
+          addressLocality: localizedJob.cityLabel,
           addressCountry: job.country,
         },
       },
@@ -140,14 +151,14 @@ export function JobDetailAndApply({
           }
         : {}),
     };
-  }, [job, structuredDetails]);
+  }, [job, structuredDetails, localizedJob]);
 
   // Sync dynamic Open Graph meta tags & JobPosting JSON-LD script in <head>
   useEffect(() => {
-    if (!job || !jobJsonLd) return;
+    if (!job || !jobJsonLd || !localizedJob) return;
 
-    const ogTitle = `${job.title} — ${job.companyName} | BuildHire`;
-    const ogDesc = `${job.siteLocation}, Egypt · ${formatPackageDisclosureLabel(job, 'en', 'full')}`;
+    const ogTitle = `${localizedJob.title} — ${localizedJob.companyName} | BuildHire`;
+    const ogDesc = `${localizedJob.location} · ${formatPackageDisclosureLabel(job, lang, 'full')}`;
 
     const setMeta = (selector: string, content: string) => {
       const el = document.querySelector(selector);
@@ -280,7 +291,7 @@ export function JobDetailAndApply({
       onPushToast({
         tone: 'success',
         title: lang === 'en' ? 'Application submitted' : 'تم إرسال الطلب',
-        message: `${job.title} · ${job.companyName}`,
+        message: `${localizedJob?.title || job.title} · ${localizedJob?.companyName || job.companyName}`,
       });
     } catch (err) {
       setApplyError(
@@ -322,16 +333,16 @@ export function JobDetailAndApply({
                   </StatusMarker>
                 )}
               </div>
-              <CardTitle className="pt-1 text-xl">{job.title}</CardTitle>
+              <CardTitle className="pt-1 text-xl">{localizedJob?.title || job.title}</CardTitle>
               <CardDescription className="flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 font-medium text-foreground">
                   <Building2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  {job.companyName}
+                  {localizedJob?.companyName || job.companyName}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                  {job.siteLocation}, {job.country}
+                  {localizedJob?.location || structuredDetails?.location || `${job.siteLocation}, ${job.country}`}
                 </span>
               </CardDescription>
             </div>
@@ -554,6 +565,7 @@ export function JobDetailAndApply({
                       value={screeningAnswer}
                       onChange={(e) => setScreeningAnswer(e.target.value)}
                       placeholder={
+                        localizedJob?.screeningQuestion ||
                         job.screeningQuestion ||
                         (lang === 'en' ? 'Notice period & credentials' : 'فترة الإشعار والشهادات')
                       }
@@ -618,8 +630,12 @@ export function JobDetailAndApply({
                 {/* Sticky Apply CTA Bar (compact <= 56px height) */}
                 <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur-xs">
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-foreground">{job.title}</p>
-                    <p className="truncate text-[11px] text-muted-foreground">{job.companyName}</p>
+                    <p className="truncate text-xs font-semibold text-foreground">
+                      {localizedJob?.title || job.title}
+                    </p>
+                    <p className="truncate text-[11px] text-muted-foreground">
+                      {localizedJob?.companyName || job.companyName}
+                    </p>
                   </div>
                   {!user || !user.emailVerified ? (
                     onJumpToAuth ? (

@@ -12,6 +12,7 @@ import {
   type JobDoc,
 } from '../../lib/jobsFirestore';
 import { deriveSalaryCeiling } from '../../lib/salaryFilter';
+import { getCachedJobTranslation, resolveLocalizedJob } from '../../lib/jobLocalization';
 import { resolveDeepLinkedJob } from '../../lib/socialShare';
 import type { ToastItem } from '../ui/feedback-data';
 import { CategorySalaryTrendsChart } from './CategorySalaryTrendsChart';
@@ -156,6 +157,11 @@ export function Phase5JobsWorkspace({
         return;
       }
       const alreadySaved = savedJobIds.has(job.id);
+      const localizedTitle = resolveLocalizedJob(
+        job,
+        lang,
+        getCachedJobTranslation(job, lang)
+      ).title;
       try {
         if (alreadySaved) {
           await removeSavedJobBookmark(user.uid, job.id);
@@ -167,7 +173,7 @@ export function Phase5JobsWorkspace({
           onPushToast({
             tone: 'info',
             title: lang === 'en' ? 'Removed from Saved Jobs' : 'تمت الإزالة من المحفوظات',
-            message: job.title,
+            message: localizedTitle,
           });
         } else {
           await saveJobBookmark(user.uid, job);
@@ -175,7 +181,7 @@ export function Phase5JobsWorkspace({
           onPushToast({
             tone: 'success',
             title: lang === 'en' ? 'Saved to Career Hub' : 'تم الحفظ في مركزي الوظيفي',
-            message: job.title,
+            message: localizedTitle,
           });
         }
       } catch (err) {

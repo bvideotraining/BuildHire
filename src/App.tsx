@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   Briefcase,
@@ -36,8 +36,11 @@ import {
   SEEKER_OR_ADMIN_MENU_TARGETS,
   canAccessMenuItem,
   mergeMenuItemsWithShowInMenuPages,
+  resolveMenuNavigationAction,
   sanitizeSafeUrl,
   type CmsPageKind,
+  type ResolvedMenuNavigationAction,
+  type SiteMenuItem,
 } from './lib/cmsWebsite';
 import { resolveCmsMediaUrl } from './lib/cmsMediaPresets';
 import {
@@ -210,16 +213,24 @@ function BuildHireShell() {
     return 'home';
   });
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('users');
+  const [adminTabSyncNonce, setAdminTabSyncNonce] = useState(0);
   const [adminInitialDropdownKey, setAdminInitialDropdownKey] = useState<DropdownListKey | undefined>(
     undefined
   );
   const [adminSettingsTab, setAdminSettingsTab] = useState<SettingsTab | undefined>(undefined);
   const [selectedCmsSlug, setSelectedCmsSlug] = useState<string | null>(null);
   const [selectedHomeJobId, setSelectedHomeJobId] = useState<string | null>(null);
+  const [homeDiscoveryTab, setHomeDiscoveryTab] = useState<'specialty' | 'level' | 'city'>('specialty');
+  const [homeDiscoverySyncNonce, setHomeDiscoverySyncNonce] = useState(0);
   const [careerInitialTab, setCareerInitialTab] = useState<CareerHubTab>('applications');
+  const [careerTabSyncNonce, setCareerTabSyncNonce] = useState(0);
+  const [resumeStudioTab, setResumeStudioTab] = useState<'upload' | 'manual' | undefined>(undefined);
+  const [resumeStudioSyncNonce, setResumeStudioSyncNonce] = useState(0);
   const [unreadThreadCount, setUnreadThreadCount] = useState(0);
   const [pendingInviteCount, setPendingInviteCount] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const activePhaseRef = useRef<ActivePhase>(activePhase);
+  activePhaseRef.current = activePhase;
 
   const canSeeAdminOrEmployerMenu = Boolean(
     user && (isAdmin || effectiveRole === 'ADMIN' || effectiveRole === 'EMPLOYER')
@@ -227,6 +238,17 @@ function BuildHireShell() {
   const canSeeSeekerCareerHub = Boolean(
     user && (isAdmin || effectiveRole === 'JOB_SEEKER' || effectiveRole === 'ADMIN')
   );
+
+  const clearRouteHash = useCallback(() => {
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    try {
+      const url = new URL(window.location.href);
+      url.hash = '';
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+    } catch {
+      // Safe fallback
+    }
+  }, []);
 
   useEffect(() => {
     if (!canSeeAdminOrEmployerMenu && ADMIN_OR_EMPLOYER_MENU_TARGETS.has(activePhase)) {
@@ -294,10 +316,18 @@ function BuildHireShell() {
     applyThemeToDocument(darkMode, lang);
   }, [darkMode, lang, branding, applyThemeToDocument]);
 
-  // Open shared CMS pages, blog posts, Career Hub, or #settings-* deep links
+  // Open shared CMS pages, blog posts, Career Hub, Admin sections, or #settings-* deep links
   useEffect(() => {
+    const scrollAfterMount = (id: string) => {
+      window.setTimeout(() => {
+        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    };
+
     const applyHashRoute = () => {
       const h = window.location.hash;
+      if (!h) return;
+
       const careerTabMap: Record<string, CareerHubTab> = {
         '#career-hub': 'applications',
         '#career-applications': 'applications',
@@ -307,7 +337,9 @@ function BuildHireShell() {
       };
       if (h in careerTabMap && canSeeSeekerCareerHub) {
         setCareerInitialTab(careerTabMap[h]);
+        setCareerTabSyncNonce((n) => n + 1);
         setActivePhase('career-hub');
+        scrollAfterMount(h.slice(1));
         return;
       }
       const settingsMap: Record<string, SettingsTab> = {
@@ -318,16 +350,40 @@ function BuildHireShell() {
         '#settings-ai': 'ai',
         '#settings-integrations': 'integrations',
         '#settings-email': 'email',
+        '#settings-secrets': 'secrets',
       };
       if (h in settingsMap && canSeeAdminOrEmployerMenu) {
         setAdminSettingsTab(settingsMap[h]);
         setAdminInitialTab('settings');
+        setAdminTabSyncNonce((n) => n + 1);
         setActivePhase('phase9');
+        scrollAfterMount(h.slice(1));
         return;
       }
-      if (h === '#admin-settings' && canSeeAdminOrEmployerMenu) {
-        setAdminInitialTab('settings');
+      const adminTabMap: Record<string, AdminTab> = {
+        '#admin-users': 'users',
+        '#admin-seekers': 'seekers',
+        '#admin-employers': 'employers',
+        '#admin-jobs': 'jobs',
+        '#admin-cms': 'cms',
+        '#admin-logs': 'logs',
+        '#admin-dropdowns': 'dropdowns',
+        '#admin-email': 'email',
+        '#admin-settings': 'settings',
+        '#admin-dangerous': 'dangerous',
+      };
+      if (h in adminTabMap && canSeeAdminOrEmployerMenu) {
+        setAdminInitialTab(adminTabMap[h]);
+        setAdminTabSyncNonce((n) => n + 1);
         setActivePhase('phase9');
+        scrollAfterMount(h.slice(1));
+        return;
+      }
+      if (h === '#home-career-levels' || h === '#home-categories') {
+        setHomeDiscoveryTab(h === '#home-career-levels' ? 'level' : 'specialty');
+        setHomeDiscoverySyncNonce((n) => n + 1);
+        setActivePhase('home');
+        scrollAfterMount('home-discovery');
         return;
       }
       if (h.startsWith('#profile-')) {
@@ -364,6 +420,7 @@ function BuildHireShell() {
     };
     applyHashRoute();
     const handlePopState = () => {
+      const currentPhase = activePhaseRef.current;
       const nextParam = extractUrlProfileParam(
         window.location.search,
         window.location.hash,
@@ -373,7 +430,7 @@ function BuildHireShell() {
         setActiveProfileParam(nextParam);
         setActivePhase('public-profile');
         return;
-      } else if (activePhase === 'public-profile') {
+      } else if (currentPhase === 'public-profile') {
         setActiveProfileParam(null);
         setActivePhase('home');
       }
@@ -388,7 +445,7 @@ function BuildHireShell() {
         setActiveSharedJobParam(nextJobParam || nextCampaignId);
         setActiveSharedCampaignJobId(nextCampaignId);
         setActivePhase('shared-job');
-      } else if (activePhase === 'shared-job') {
+      } else if (currentPhase === 'shared-job') {
         setActiveSharedJobParam(null);
         setActiveSharedCampaignJobId(null);
         setActivePhase('home');
@@ -447,7 +504,7 @@ function BuildHireShell() {
       window.removeEventListener(OPEN_PUBLIC_PROFILE_EVENT, handleOpenProfileEvent);
       window.removeEventListener(OPEN_SHARED_JOB_EVENT, handleOpenSharedJobEvent);
     };
-  }, [pages, canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub, activePhase]);
+  }, [pages, canSeeAdminOrEmployerMenu, canSeeSeekerCareerHub]);
 
   const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -481,45 +538,99 @@ function BuildHireShell() {
     }
   };
 
-  const navigateTarget = (target: string) => {
-    if (target === 'blog') {
-      setActivePhase('blog');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    if (target === 'settings' && canSeeAdminOrEmployerMenu) {
-      setAdminInitialTab('settings');
-      setActivePhase('phase9');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    if (
-      target === 'home' ||
-      target === 'phase8' ||
-      target === 'phase6' ||
-      target === 'phase5' ||
-      target === 'phase4' ||
-      (canSeeSeekerCareerHub && target === 'career-hub') ||
-      (canSeeAdminOrEmployerMenu &&
-        (target === 'phase9' || target === 'phase7' || target === 'resume-bank')) ||
-      (isAdmin && (target === 'phase1' || target === 'phase2' || target === 'phase3'))
-    ) {
-      if (target === 'phase9') {
-        setAdminInitialTab('users');
+  const executeNavigationAction = useCallback(
+    (action: ResolvedMenuNavigationAction) => {
+      if (action.type === 'NONE') return;
+      if (action.type === 'EXTERNAL_URL') {
+        const anchor = document.createElement('a');
+        anchor.href = action.url;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.click();
+        return;
       }
-      setActivePhase(target as ActivePhase);
+      clearRouteHash();
+      if (action.type === 'BLOG') {
+        setActivePhase('blog');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (action.type === 'CMS_PAGE') {
+        setSelectedCmsSlug(action.slug);
+        setActivePhase('cms-page');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (action.phase === 'settings') {
+        setAdminInitialTab('settings');
+        setAdminTabSyncNonce((n) => n + 1);
+        setActivePhase('phase9');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (action.phase === 'phase9') {
+        setAdminInitialTab('users');
+        setAdminTabSyncNonce((n) => n + 1);
+      } else if (action.phase === 'career-hub') {
+        setCareerInitialTab('applications');
+        setCareerTabSyncNonce((n) => n + 1);
+      }
+      setActivePhase(action.phase as ActivePhase);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    const pageMatch = pages.find((p) => p.slug === target && p.status === 'PUBLISHED');
-    if (pageMatch) {
-      setSelectedCmsSlug(pageMatch.slug);
-      setActivePhase('cms-page');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
+    },
+    [clearRouteHash]
+  );
+
+  const navigateTarget = useCallback(
+    (target: string) => {
+      const action = resolveMenuNavigationAction(
+        { targetType: 'PHASE', targetValue: target },
+        pages,
+        {
+          isSignedIn: Boolean(user),
+          isAdmin,
+          effectiveRole,
+          canSeeAdminOrEmployerMenu,
+          canSeeSeekerCareerHub,
+        }
+      );
+      executeNavigationAction(action);
+    },
+    [
+      pages,
+      user,
+      isAdmin,
+      effectiveRole,
+      canSeeAdminOrEmployerMenu,
+      canSeeSeekerCareerHub,
+      executeNavigationAction,
+    ]
+  );
+
+  const handleMenuItemClick = useCallback(
+    (item: Pick<SiteMenuItem, 'id' | 'targetType' | 'targetValue'>) => {
+      const action = resolveMenuNavigationAction(item, pages, {
+        isSignedIn: Boolean(user),
+        isAdmin,
+        effectiveRole,
+        canSeeAdminOrEmployerMenu,
+        canSeeSeekerCareerHub,
+      });
+      executeNavigationAction(action);
+    },
+    [
+      pages,
+      user,
+      isAdmin,
+      effectiveRole,
+      canSeeAdminOrEmployerMenu,
+      canSeeSeekerCareerHub,
+      executeNavigationAction,
+    ]
+  );
 
   const handleOpenLiveSlug = (slug: string, kind: CmsPageKind) => {
+    clearRouteHash();
     if (kind === 'POST' || slug === 'blog') {
       setActivePhase('blog');
     } else if (slug === 'home') {
@@ -690,6 +801,7 @@ function BuildHireShell() {
               { href: '#settings-social', label: { en: 'Social', ar: 'التواصل' } },
               { href: '#settings-rbac', label: { en: 'Roles & RBAC', ar: 'الأدوار والصلاحيات' } },
               { href: '#settings-ai', label: { en: 'AI Engine', ar: 'الذكاء الاصطناعي' } },
+              { href: '#settings-secrets', label: { en: 'Secrets', ar: 'الأسرار' } },
             ]
           : activePhase === 'phase9'
             ? [
@@ -777,11 +889,73 @@ function BuildHireShell() {
   const siteTitleText =
     (lang === 'ar' ? branding.siteNameAr || branding.siteNameEn : branding.siteNameEn) || UI_COPY.brand;
 
+  const handlePrimaryNavClick = (href: string) => {
+    const id = href.startsWith('#') ? href.slice(1) : href;
+    if (!id || id === 'top') {
+      clearRouteHash();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (activePhase === 'home') {
+      if (id === 'home-career-levels') {
+        setHomeDiscoveryTab('level');
+        setHomeDiscoverySyncNonce((n) => n + 1);
+        window.setTimeout(() => scrollToSection('home-discovery'), 60);
+        return;
+      }
+      if (id === 'home-categories') {
+        setHomeDiscoveryTab('specialty');
+        setHomeDiscoverySyncNonce((n) => n + 1);
+        window.setTimeout(() => scrollToSection('home-discovery'), 60);
+        return;
+      }
+    }
+
+    const adminSectionToTab: Record<string, AdminTab> = {
+      'admin-users': 'users',
+      'admin-seekers': 'seekers',
+      'admin-employers': 'employers',
+      'admin-jobs': 'jobs',
+      'admin-cms': 'cms',
+      'admin-settings': 'settings',
+    };
+    if (activePhase === 'phase9' && id in adminSectionToTab) {
+      setAdminInitialTab(adminSectionToTab[id]);
+      setAdminTabSyncNonce((n) => n + 1);
+      window.setTimeout(() => scrollToSection(id), 80);
+      return;
+    }
+
+    const careerSectionToTab: Record<string, CareerHubTab> = {
+      'career-applications': 'applications',
+      'career-inbox': 'inbox',
+      'career-saved': 'saved',
+      'career-alerts': 'alerts',
+    };
+    if (activePhase === 'career-hub' && id in careerSectionToTab) {
+      setCareerInitialTab(careerSectionToTab[id]);
+      setCareerTabSyncNonce((n) => n + 1);
+      window.setTimeout(() => scrollToSection(id), 80);
+      return;
+    }
+
+    if (activePhase === 'phase6' && (id === 'resume-upload' || id === 'ats-builder')) {
+      setResumeStudioTab(id === 'resume-upload' ? 'upload' : 'manual');
+      setResumeStudioSyncNonce((n) => n + 1);
+      window.setTimeout(() => scrollToSection(id), 80);
+      return;
+    }
+
+    scrollToSection(id);
+  };
+
   const brandElement = (
     <a
       href="#top"
       onClick={(e) => {
         e.preventDefault();
+        clearRouteHash();
         setActivePhase('home');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }}
@@ -811,6 +985,10 @@ function BuildHireShell() {
         <a
           key={link.href}
           href={link.href}
+          onClick={(e) => {
+            e.preventDefault();
+            handlePrimaryNavClick(link.href);
+          }}
           className="whitespace-nowrap shrink-0 underline-offset-4 hover:text-foreground hover:underline"
         >
           {link.label[lang]}
@@ -1151,16 +1329,7 @@ function BuildHireShell() {
                       type="button"
                       role="tab"
                       aria-selected={isSelected}
-                      onClick={() => {
-                        if (tab.targetType === 'BLOG') {
-                          setActivePhase('blog');
-                        } else if (tab.targetType === 'CMS_PAGE') {
-                          setSelectedCmsSlug(tab.targetValue);
-                          setActivePhase('cms-page');
-                        } else {
-                          navigateTarget(tab.targetValue);
-                        }
-                      }}
+                      onClick={() => handleMenuItemClick(tab)}
                       className={`inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
                         isSelected
                           ? 'bg-card text-foreground shadow-xs'
@@ -1232,8 +1401,13 @@ function BuildHireShell() {
                   : activePhase
               }
               onNavigate={(phase, sectionId) => {
+                clearRouteHash();
+                if (phase === 'phase6' && (sectionId === 'resume-upload' || sectionId === 'ats-builder')) {
+                  setResumeStudioTab(sectionId === 'resume-upload' ? 'upload' : 'manual');
+                  setResumeStudioSyncNonce((n) => n + 1);
+                }
                 setActivePhase(phase);
-                setTimeout(() => scrollToSection(sectionId), 60);
+                setTimeout(() => scrollToSection(sectionId), 80);
               }}
             />
 
@@ -1503,12 +1677,16 @@ function BuildHireShell() {
         {activePhase === 'home' ? (
           <PublicHomePage
             lang={lang}
+            requestedDiscoveryTab={homeDiscoveryTab}
+            discoverySyncNonce={homeDiscoverySyncNonce}
             onPushToast={pushToast}
             onJumpToAuth={() => {
+              clearRouteHash();
               setActivePhase('phase4');
               setTimeout(() => scrollToSection('auth-panel'), 60);
             }}
             onOpenJobWorkspace={(jobId) => {
+              clearRouteHash();
               setSelectedHomeJobId(jobId ?? null);
               setActivePhase('phase5');
               setTimeout(() => scrollToSection('job-feed'), 60);
@@ -1516,7 +1694,9 @@ function BuildHireShell() {
             onOpenCareerHub={
               canSeeSeekerCareerHub
                 ? () => {
+                    clearRouteHash();
                     setCareerInitialTab('applications');
+                    setCareerTabSyncNonce((n) => n + 1);
                     setActivePhase('career-hub');
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }
@@ -1565,12 +1745,15 @@ function BuildHireShell() {
                 <CareerHubWorkspace
                   lang={lang}
                   initialTab={careerInitialTab}
+                  tabSyncNonce={careerTabSyncNonce}
                   onPushToast={pushToast}
                   onJumpToAuth={() => {
+                    clearRouteHash();
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
                   onOpenJobWorkspace={(jobId) => {
+                    clearRouteHash();
                     setSelectedHomeJobId(jobId ?? null);
                     setActivePhase('phase5');
                     setTimeout(() => scrollToSection('job-feed'), 60);
@@ -1580,11 +1763,13 @@ function BuildHireShell() {
                 <AdminDashboard
                   lang={lang}
                   initialTab={activePhase === 'settings' ? 'settings' : adminInitialTab}
+                  tabSyncNonce={adminTabSyncNonce}
                   initialDropdownKey={adminInitialDropdownKey}
                   initialSettingsTab={adminSettingsTab}
                   onPushToast={pushToast}
                   onOpenLiveSlug={handleOpenLiveSlug}
                   onJumpToAuth={() => {
+                    clearRouteHash();
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
@@ -1594,6 +1779,7 @@ function BuildHireShell() {
                   lang={lang}
                   onPushToast={pushToast}
                   onJumpToAuth={() => {
+                    clearRouteHash();
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
@@ -1603,6 +1789,7 @@ function BuildHireShell() {
                   lang={lang}
                   onPushToast={pushToast}
                   onJumpToAuth={() => {
+                    clearRouteHash();
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
@@ -1612,14 +1799,17 @@ function BuildHireShell() {
                   lang={lang}
                   onPushToast={pushToast}
                   onJumpToAuth={() => {
+                    clearRouteHash();
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
                   onManageJobTitles={
                     isAdmin
                       ? () => {
+                          clearRouteHash();
                           setAdminInitialDropdownKey('interviewJobTitles');
                           setAdminInitialTab('dropdowns');
+                          setAdminTabSyncNonce((n) => n + 1);
                           setActivePhase('phase9');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }
@@ -1629,8 +1819,11 @@ function BuildHireShell() {
               ) : activePhase === 'phase6' ? (
                 <Phase6ResumesWorkspace
                   lang={lang}
+                  initialStudioTab={resumeStudioTab}
+                  studioTabSyncNonce={resumeStudioSyncNonce}
                   onPushToast={pushToast}
                   onJumpToAuth={() => {
+                    clearRouteHash();
                     setActivePhase('phase4');
                     setTimeout(() => scrollToSection('auth-panel'), 60);
                   }}
@@ -1709,7 +1902,7 @@ function BuildHireShell() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => navigateTarget(item.targetValue)}
+                onClick={() => handleMenuItemClick(item)}
                 className="hover:text-foreground"
               >
                 {lang === 'en' ? item.labelEn : item.labelAr}
